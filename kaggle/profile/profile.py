@@ -1,6 +1,7 @@
 """Measured performance experiment; never publishes or deploys a model."""
 import gc
 import json
+import os
 from pathlib import Path
 import random
 import subprocess
@@ -113,7 +114,7 @@ def main():
             cache[index].copy_(torch.from_numpy(array).permute(2,0,1))
     cache_seconds=time.perf_counter()-started
     print('Decoded uint8 cache seconds:',cache_seconds,flush=True)
-    for count,batch in [(1,128),(2,128),(1,256),(2,256),(2,512)]:
+    for count,batch in [(1,32),(2,32),(1,64),(2,64),(1,128),(2,128),(1,256),(2,256),(2,512)]:
         try:
             results.append(trial(model,state,CachedImages(cache,original.labels),count,batch,True))
         except torch.cuda.OutOfMemoryError:
@@ -121,6 +122,8 @@ def main():
             gc.collect();torch.cuda.empty_cache()
     report={'student_id':config['student_id'],'devices':devices,'sample_size':len(ids),
             'cache_seconds':cache_seconds,'cache_bytes':cache.numel(),'measurements':results,
+            'torch_version':str(torch.__version__),'cuda_version':torch.version.cuda,
+            'cpu_count':os.cpu_count(),'cpu_affinity_count':len(os.sched_getaffinity(0)),
             'note':'Projections are not full training measurements; no saved model was produced or deployed.'}
     (output/'performance-profile.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps(report,indent=2),flush=True)

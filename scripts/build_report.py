@@ -4,6 +4,7 @@ import argparse
 import hashlib
 from io import BytesIO
 import json
+import math
 from pathlib import Path
 import textwrap
 
@@ -49,6 +50,7 @@ def main():
     c.setTitle('FA23-BCS-119 - PDC Assignment 2')
     c.setAuthor('SYED HAMAD RAZA TAQI')
     page_number = 0
+    initial_time_ok=30<=initial['train_minutes']<=90
 
     def page(heading):
         nonlocal page_number
@@ -129,6 +131,9 @@ def main():
     for x1,y1,x2,y2 in [(197,y-42,218,y-42),(377,y-42,398,y-42),(477,y-70,477,y-108),
                          (398,y-137,377,y-137),(218,y-137,197,y-137)]:
         c.line(x1,y1,x2,y2)
+        angle=math.atan2(y2-y1,x2-x1)
+        for offset in [-.5,.5]:
+            c.line(x2,y2,x2-5*math.cos(angle+offset),y2-5*math.sin(angle+offset))
     y -= 190
     y = paragraph('Personal seed 2091700138. The unchanged instructor split.py creates 70,700 training '
                   'IDs and 20,200 test IDs; 10,100 reserved IDs are excluded from student practice batches. '
@@ -136,7 +141,7 @@ def main():
     y = table([('Initial test accuracy',f"{initial['accuracy']:.4%}"),
                ('Initial model',initial['model_version']),('VM','Ubuntu 24.04; 2 vCPU; 8 GiB RAM'),
                ('Live app','http://3.27.168.35:8000'),('Jenkins','http://3.27.168.35:8080')],y)
-    shot('app','Figure 1. Actual running web application.',y,220)
+    shot('app','Figure 1. Actual prediction UI. Demo photo: Lisa Redfern / Wikimedia Commons (CC0); source recorded in attachments.',y,220)
 
     page('Jenkins')
     y = paragraph('Freestyle job: pdc-a2-fa23-bcs-119. SCM tracks */main; a GitHub push triggers SCM '
@@ -158,13 +163,16 @@ def main():
     shot('dockerhub','Figure 5. Public Docker Hub repository with latest and versioned image tags.',y,270)
 
     page('Console log')
-    y=paragraph('Initial bootstrap build #5 completed successfully, published the image, served the model '
+    y=paragraph('The initial training and deployment completed successfully, published the image, served the model '
                 'and versioned the checkpoint dataset. The API reads the same packaged metrics as the served checkpoint.',HEIGHT-76)
     y=shot('initial-console','Figure 6. Actual successful initial deployment console.',y,260)
     y=shot('accuracy','Figure 7. Actual /accuracy response; time is reported without alteration.',y,135)
-    y=paragraph('Important limitation: the initial run took 229.38 measured minutes, outside the 30-90 minute '
-                'grading range. This evidence criterion is not met. The first-run GPU count and time are '
-                'preserved during retraining. No measurements were changed to fit the rubric.',y)
+    timing=(f"The initial run took {initial['train_minutes']:.2f} measured minutes, within the 30-90 minute "
+            'grading range. This evidence criterion is met. ') if initial_time_ok else (
+            f"Important limitation: the initial run took {initial['train_minutes']:.2f} measured minutes, outside "
+            'the 30-90 minute grading range. This evidence criterion is not met. ')
+    y=paragraph(timing+'The first-run GPU count and time are preserved during retraining. '
+                'No measurements were changed to fit the rubric.',y)
     paragraph('Complete unedited bootstrap and batch console logs, training metrics, serving verification '
               'and screenshot provenance are embedded as PDF attachments and supplied in report/evidence/.',y)
 
@@ -196,10 +204,11 @@ def main():
              ('Initial / retrain elapsed time',f"{initial['run_minutes']/batch['run_minutes']:.2f}x" if batch else 'Pending'),
              ('HTTP prediction check',f"{serving['correct']} / 200 = {serving['sample_accuracy']:.2%}"),
              ('Difference from reported accuracy',f"{serving['difference']*100:.2f} percentage points")],HEIGHT-78)
+    comparison='faster' if speedup['ratio']>1 else 'slower'
     y=paragraph('Both benchmark epochs used identical starting weights and the same total batch size. '
-                'The observed 0.928x speedup means two GPUs were slightly slower in this implementation. '
-                'The result is consistent with input-pipeline and DataParallel overhead; no profiler was run '
-                'to isolate their individual contributions. The benchmark epochs are separate from full training.',y)
+                f"The measured {speedup['ratio']:.3f}x speedup means two GPUs were {comparison} in this implementation. "
+                'Input processing and DataParallel communication affect observed scaling. '
+                'The benchmark epochs are separate from full training.',y)
     y=shot('serving-console','Figure 9. Actual 200-image HTTP verification; the timing criterion is reported separately.',y,250)
     failures=[name for name,passed in serving['checks'].items() if not passed]
     paragraph('Verification exceptions: '+(', '.join(failures) if failures else 'none')+'. '

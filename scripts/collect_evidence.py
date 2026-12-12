@@ -1,6 +1,8 @@
 """Download public Jenkins evidence and verify the real batch deployment outcome."""
 import argparse
+from datetime import datetime, timezone
 import json
+import re
 from pathlib import Path
 import urllib.parse
 import urllib.request
@@ -55,9 +57,21 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     console = get(base + 'consoleText')
     (folder / 'console.log').write_bytes(console)
+    serving_prefix=None
+    if args.action=='serving':
+        matches=[]
+        for artifact in data['artifacts']:
+            found=re.search(r'(.runtime/serving-check-(\d{8}T\d{6}Z)/output/)',artifact['relativePath'])
+            if found and artifact['fileName']=='serving-check.json':
+                timestamp=datetime.strptime(found.group(2),'%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc).timestamp()*1000
+                if data['timestamp']-2000<=timestamp<=data['timestamp']+data['duration']+2000:
+                    matches.append(found.group(1))
+        if not matches:
+            raise ValueError('This build has no new serving-check output; refusing stale previous results')
+        serving_prefix=max(matches)
     for artifact in data['artifacts']:
         name = artifact['fileName']
-        if name in ('serving-check.json', 'prediction-check.csv') and args.action == 'serving':
+        if name in ('serving-check.json', 'prediction-check.csv') and args.action == 'serving' and artifact['relativePath'].startswith(serving_prefix):
             (folder / name).write_bytes(get(base + 'artifact/' + urllib.parse.quote(artifact['relativePath'])))
         elif args.action == 'after' and ('evidence-build-' + str(args.build) + '/') in artifact['relativePath']:
             if name == 'metrics.json' or name.endswith('.log'):

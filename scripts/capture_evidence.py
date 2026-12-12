@@ -21,6 +21,7 @@ def main():
     parser.add_argument('--text')
     parser.add_argument('--full-page',action='store_true')
     parser.add_argument('--pretty-json',action='store_true',help='Use Chrome native JSON pretty-print keyboard control')
+    parser.add_argument('--upload-image',type=Path,help='Submit a real demo image through the live app before capturing')
     parser.add_argument('--width',type=int,default=1440)
     parser.add_argument('--height',type=int,default=1000)
     parser.add_argument('--jenkins-auth-origin')
@@ -64,6 +65,16 @@ def main():
             raise RuntimeError('Authenticated evidence page redirected to login; no screenshot saved')
         page.evaluate('document.fonts.ready')
         page.wait_for_timeout(1200)
+        prediction=None
+        if args.upload_image:
+            page.locator('input[type=file]').set_input_files(str(args.upload_image.resolve()))
+            with page.expect_response(lambda response: response.url.endswith('/predict') and response.request.method=='POST',timeout=60000) as request:
+                page.get_by_role('button',name='Identify food').click()
+            response=request.value
+            if response.status!=200:
+                raise RuntimeError('The real demo prediction failed; no success screenshot saved')
+            prediction=response.json()
+            page.wait_for_function("!document.querySelector('#submit').disabled")
         if args.pretty_json:
             page.keyboard.press('Tab')
             page.keyboard.press('Space')
@@ -96,6 +107,9 @@ def main():
         metadata={'requested_url':args.url,'actual_url':page.url,'title':page.title(),
                   'captured_utc':datetime.now(timezone.utc).isoformat(),'selector':args.selector,
                   'sha256':hashlib.sha256(args.output.read_bytes()).hexdigest()}
+        if prediction is not None:
+            metadata['prediction_response']=prediction
+            metadata['upload_sha256']=hashlib.sha256(args.upload_image.read_bytes()).hexdigest()
         args.output.with_suffix('.json').write_text(json.dumps(metadata,indent=2)+'\n')
         browser.close()
     print('Captured real page:',args.output)

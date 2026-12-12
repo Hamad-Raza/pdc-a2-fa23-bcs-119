@@ -38,7 +38,7 @@ def finish_candidate(settings,state,pending):
     print('Fresh initial candidate measured; live app and original evidence are unchanged.',flush=True)
 
 
-def train_candidate(settings,config,folder,profile):
+def select_candidate_profile(profile):
     measurements=profile['measurements']
     choices=[]
     cache_estimate=profile['cache_seconds']/profile['sample_size']*90900/60
@@ -51,10 +51,15 @@ def train_candidate(settings,config,folder,profile):
             estimate=item['projected_18_epoch_training_minutes_excluding_cache_and_evaluation']+cache_estimate+5
             if 45<=estimate<=80:
                 choices.append((estimate,item))
-    if not choices:
+    return min(choices,key=lambda pair:abs(pair[0]-60)) if choices else None
+
+
+def train_candidate(settings,config,folder,profile):
+    choice=select_candidate_profile(profile)
+    if choice is None:
         print('No measured variant estimates 45-80 minutes with margin inside the rubric; no full training submitted.',flush=True)
         return
-    estimate,selected=min(choices,key=lambda pair:abs(pair[0]-60))
+    estimate,selected=choice
     print(f'Selected measured batch size {selected["batch_size"]}; conservative projected total {estimate:.1f} minutes (estimate only)',flush=True)
     batch_ref=settings['kaggle_username']+'/fa23-bcs-119-food101-fast-batches'
     checkpoint_ref=settings['kaggle_username']+'/fa23-bcs-119-food101-fast-checkpoint'
@@ -71,6 +76,8 @@ def train_candidate(settings,config,folder,profile):
          'batch_file':None,'replay_seed':int(run_id[:8],16),
          'training':{key:settings[key] for key in ['initial_epochs','retrain_epochs','replay_size','learning_rate']}}
     run['training'].update({'batch_size':selected['batch_size'],'workers':2,'cache_images':True})
+    # Smaller batches perform more optimizer updates per epoch.
+    run['training']['learning_rate']*=min(1,selected['batch_size']/128)
     (batch_folder/'run.json').write_text(json.dumps(run,indent=2)+'\n')
     create_or_version(batch_folder,batch_ref,'Fresh initial '+run_id,settings,allow_create=True)
     create_or_version(checkpoint,checkpoint_ref,'Initialize isolated experiment',settings,allow_create=True)
