@@ -173,6 +173,13 @@ def main():
             'the 30-90 minute grading range. This evidence criterion is not met. ')
     y=paragraph(timing+'The first-run GPU count and time are preserved during retraining. '
                 'No measurements were changed to fit the rubric.',y)
+    original=EVIDENCE/'attempts/original/initial/metrics.json'
+    if original.exists():
+        earlier=json.loads(original.read_text())
+        if earlier['model_version']!=initial['model_version']:
+            y=paragraph(f"An earlier initial attempt took {earlier['train_minutes']:.2f} minutes and was superseded "
+                        'by this separately trained initial baseline before grading. The earlier real metrics and '
+                        'logs remain attached. Subsequent batch tests preserve the new initial duration.',y)
     paragraph('Complete unedited bootstrap and batch console logs, training metrics, serving verification '
               'and screenshot provenance are embedded as PDF attachments and supplied in report/evidence/.',y)
 
@@ -207,7 +214,7 @@ def main():
     comparison='faster' if speedup['ratio']>1 else 'slower'
     y=paragraph('Both benchmark epochs used identical starting weights and the same total batch size. '
                 f"The measured {speedup['ratio']:.3f}x speedup means two GPUs were {comparison} in this implementation. "
-                'Input processing and DataParallel communication affect observed scaling. '
+                'Input processing, gradient communication and CPU dispatch affect observed scaling. '
                 'The benchmark epochs are separate from full training.',y)
     y=shot('serving-console','Figure 9. Actual 200-image HTTP verification; the timing criterion is reported separately.',y,250)
     failures=[name for name,passed in serving['checks'].items() if not passed]

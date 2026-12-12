@@ -1,6 +1,7 @@
 """Generate disabled Freestyle jobs containing credential IDs, never secret values."""
 import argparse
 from pathlib import Path
+import shlex
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,6 +95,21 @@ def build_profile_job():
     project.find('publishers/hudson.tasks.ArtifactArchiver/artifacts').text = '.runtime/performance-*/**'
     ET.indent(project, space='  ')
     return ET.tostring(project, encoding='utf-8', xml_declaration=True)
+
+
+def build_initial_release_job(candidate,deadline,expected_version,allow_lower=False):
+    """Generate only on an explicit call after a real candidate is available."""
+    project=ET.fromstring(build_job(False))
+    project.find('description').text='One-time pre-grading release of a separately measured initial baseline. Version, time, quality and deadline guards run before deployment. No push trigger.'
+    project.find('triggers').clear()
+    arguments=['/opt/pdc-a2/venv/bin/python','scripts/release_initial.py',
+               '--candidate',str(candidate),'--before',deadline,'--expected-version',expected_version]
+    if allow_lower:
+        arguments.append('--allow-lower-accuracy')
+    project.find('builders/hudson.tasks.Shell/command').text='#!/usr/bin/env bash\nset -eu\nexport PATH="/opt/pdc-a2/venv/bin:$PATH"\nexec flock /var/lib/jenkins/pdc-a2-kaggle.lock '+shlex.join(arguments)+'\n'
+    project.find('publishers/hudson.tasks.ArtifactArchiver/artifacts').text='.runtime/release-evidence-*/**'
+    ET.indent(project,space='  ')
+    return ET.tostring(project,encoding='utf-8',xml_declaration=True)
 
 
 def main():

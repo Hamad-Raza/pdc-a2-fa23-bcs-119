@@ -1,4 +1,4 @@
-"""Self-contained Kaggle entrypoint. Images never leave the Food-101 dataset."""
+"""Kaggle training entrypoint. Food-101 images and decoded caches stay on Kaggle."""
 import csv
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
