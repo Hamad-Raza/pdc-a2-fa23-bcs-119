@@ -10,5 +10,15 @@ if [ ! -x "$CI_PYTHON" ]; then
     exit 1
 fi
 export PATH="$(dirname "$CI_PYTHON"):$PATH"
+# A source-only push does not need the GPU/checkpoint lock.
+if "$CI_PYTHON" scripts/pipeline.py batch-check; then
+    :
+else
+    status=$?
+    if [ "$status" -eq 3 ]; then
+        exit 0
+    fi
+    exit "$status"
+fi
 # Share one lock with the bootstrap job so the Kaggle kernel/checkpoint stay serial.
 exec flock "${PDC_TRAINING_LOCK:-/var/lib/jenkins/pdc-a2-kaggle.lock}" "$CI_PYTHON" scripts/pipeline.py run

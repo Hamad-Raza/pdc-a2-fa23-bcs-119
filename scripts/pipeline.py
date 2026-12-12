@@ -384,9 +384,16 @@ def run(initial=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("bootstrap", "run", "resume"))
+    parser.add_argument("action", choices=("bootstrap", "run", "resume", "batch-check"))
     args = parser.parse_args()
     try:
+        if args.action == 'batch-check':
+            batch=latest_batch()
+            if batch is None:
+                print('No added or changed batch CSV in the latest commit; nothing to retrain.',flush=True)
+                raise SystemExit(3)
+            print('Detected batch:',batch,flush=True)
+            return
         if args.action == "resume":
             resume()
         else:

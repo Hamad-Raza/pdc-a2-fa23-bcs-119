@@ -29,6 +29,24 @@ class FakeClock:
 
 
 class PipelineTests(unittest.TestCase):
+    def test_source_only_preflight_stops_before_gpu_work(self):
+        with patch.object(pipeline.sys,'argv',['pipeline.py','batch-check']), \
+             patch.object(pipeline,'latest_batch',return_value=None), \
+             patch.object(pipeline,'verify_services') as services, \
+             patch.object(pipeline,'run') as run:
+            with self.assertRaises(SystemExit) as outcome:
+                pipeline.main()
+        self.assertEqual(outcome.exception.code,3)
+        services.assert_not_called()
+        run.assert_not_called()
+
+    def test_batch_preflight_allows_locking_without_starting_training_itself(self):
+        with patch.object(pipeline.sys,'argv',['pipeline.py','batch-check']), \
+             patch.object(pipeline,'latest_batch',return_value=Path('data/batch_01.csv')), \
+             patch.object(pipeline,'run') as run:
+            pipeline.main()
+        run.assert_not_called()
+
     def test_status_request_timeout_is_retried_without_failing_gpu_run(self):
         clock = FakeClock()
         with patch.object(pipeline, 'command', side_effect=[
