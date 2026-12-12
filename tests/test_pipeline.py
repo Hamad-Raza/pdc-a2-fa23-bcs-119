@@ -29,6 +29,15 @@ class FakeClock:
 
 
 class PipelineTests(unittest.TestCase):
+    def test_both_credentials_are_checked_when_one_is_invalid(self):
+        with patch.object(pipeline, "verify_dockerhub_access", side_effect=RuntimeError('Docker token rejected')), \
+             patch.object(pipeline, "command", return_value=SimpleNamespace(returncode=1, stdout='')) as cli:
+            with self.assertRaises(RuntimeError) as caught:
+                pipeline.verify_services({"dockerhub_username": "tester"})
+        self.assertIn('Docker token rejected', str(caught.exception))
+        self.assertIn('Kaggle credential check failed', str(caught.exception))
+        cli.assert_called_once()
+
     def test_registry_requires_push_permission_before_gpu_training(self):
         settings = {"dockerhub_username": "tester"}
         for actions, accepted in ((["pull"], False), (["pull", "push"], True)):

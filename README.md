@@ -6,7 +6,7 @@ Student: **SYED HAMAD RAZA TAQI**, **FA23-BCS-119**.
 
 ## Implementation status
 
-The project is installed on an Ubuntu 24.04 EC2 server at `3.27.168.35`. Jenkins, Docker, Java 21, and the Kaggle CLI are ready; two disabled Freestyle jobs are prepared. All 24 local tests and 16 pipeline tests run as Jenkins on EC2 pass. Real GPU training, measured accuracy/speedup, Docker publishing, app deployment, webhook verification, and report screenshots remain pending. No accuracy or timing numbers are claimed before training.
+The project is installed on an Ubuntu 24.04 EC2 server at `3.27.168.35`. Jenkins, Docker, Java 21, and the Kaggle CLI are ready; two Freestyle jobs are prepared. Automated tests cover personal splitting, API inference, credentials, deployment decisions, and queue handling. The first build authenticates Kaggle and verifies Docker Hub read/write permission before requesting GPU training. Real GPU training, measured accuracy/speedup, Docker publishing, app deployment, webhook verification, and report screenshots remain pending. No accuracy or timing numbers are claimed before training.
 
 GitHub owner: `Hamad-Raza`. Docker Hub owner: `hamadsyed848`. Kaggle owner: `syedhamadraza`. The non-secret deployment configuration points to `http://3.27.168.35:8000`.
 

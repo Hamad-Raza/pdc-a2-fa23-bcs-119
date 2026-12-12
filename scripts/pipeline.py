@@ -148,11 +148,18 @@ def verify_dockerhub_access(settings):
 
 
 def verify_services(settings):
-    verify_dockerhub_access(settings)
+    errors = []
+    try:
+        verify_dockerhub_access(settings)
+    except (RuntimeError, OSError) as error:
+        errors.append(str(error))
     result = command(["kaggle", "datasets", "list", "--mine", "--page-size", "1"], check=False, quiet=True)
     if result.returncode:
-        raise RuntimeError("Kaggle credential check failed; check the kaggle-token API token in Jenkins")
-    print("Kaggle API credential verified", flush=True)
+        errors.append("Kaggle credential check failed; check the kaggle-token API token in Jenkins")
+    else:
+        print("Kaggle API credential verified", flush=True)
+    if errors:
+        raise RuntimeError("; ".join(errors))
 
 
 def wait_for_app(url, expected_version, *, attempts=60):
