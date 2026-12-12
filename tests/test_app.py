@@ -77,6 +77,22 @@ class AppTests(unittest.TestCase):
 
 
 class BatchTests(unittest.TestCase):
+    def test_cached_evaluation_matches_serving_preprocessing_and_keeps_csv_label(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'images/pizza').mkdir(parents=True)
+            pixels=training.np.arange(311*257*3,dtype=training.np.uint8).reshape(257,311,3)
+            Image.fromarray(pixels).save(root/'images/pizza/1.jpg')
+            rows=[('pizza/1','apple_pie')]
+            original=training.FoodImages(root,rows,['apple_pie','pizza'],False)
+            cached=training.CachedFoodImages(root,rows,['apple_pie','pizza'],False)
+            raw,label=cached[0]
+            actual=training.transforms.Normalize(PREPROCESSING['mean'],PREPROCESSING['std'])(raw.float()/255)
+            expected,expected_label=original[0]
+            torch.testing.assert_close(actual,expected,rtol=0,atol=1e-6)
+            self.assertEqual(label,expected_label)
+            self.assertEqual(label,0)
+
     def test_replay_adds_exactly_thirty_thousand_images_beyond_the_batch(self):
         train_ids = [f"apple_pie/{index}" for index in range(32000)]
         batch = [(image_id, "pizza") for image_id in train_ids[:1000]]

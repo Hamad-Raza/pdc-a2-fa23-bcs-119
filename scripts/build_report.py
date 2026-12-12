@@ -1,5 +1,6 @@
 """Build a six-page report from measured results and genuine browser captures."""
 from datetime import datetime, timezone
+import argparse
 import hashlib
 from io import BytesIO
 import json
@@ -25,16 +26,21 @@ def read(name):
 
 
 def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--preview',action='store_true',help='Allow explicitly pending batch evidence; write only an unsubmitted preview')
+    args=parser.parse_args()
     initial = read('initial/metrics.json')
-    batch = read('batch/metrics.json')
+    batch = read('batch/metrics.json') if (EVIDENCE/'batch/metrics.json').exists() else None
     serving = read('serving/serving-check.json')
-    outcome = read('batch/outcome.json')
-    if outcome['result'] != 'SUCCESS':
+    outcome = read('batch/outcome.json') if (EVIDENCE/'batch/outcome.json').exists() else None
+    if not args.preview and (not outcome or outcome['result'] != 'SUCCESS'):
         raise ValueError('A completed successful batch build is required for the final report')
     screenshots = ['app', 'accuracy', 'dockerhub', 'jenkins-scm', 'jenkins-trigger',
                    'jenkins-build-step', 'initial-console', 'batch-console', 'serving-console']
     for name in screenshots:
         path = EVIDENCE / (name + '.png')
+        if args.preview and not path.exists():
+            continue
         provenance = read(name + '.json')
         if hashlib.sha256(path.read_bytes()).hexdigest() != provenance['sha256']:
             raise ValueError('Screenshot does not match its capture provenance: ' + name)
@@ -59,6 +65,8 @@ def main():
         c.setFont('Helvetica', 7)
         c.drawString(MARGIN, 22, 'SYED HAMAD RAZA TAQI | Measured results; original screenshots and logs retained')
         c.drawRightString(WIDTH-MARGIN, 22, str(page_number) + ' / 6')
+        if args.preview:
+            c.setFillColor(colors.darkred);c.drawString(MARGIN,HEIGHT-66,'PREVIEW - batch verification pending; do not submit')
 
     def paragraph(text, y, size=9, width=104):
         c.setFillColor(INK)
@@ -161,16 +169,19 @@ def main():
               'and screenshot provenance are embedded as PDF attachments and supplied in report/evidence/.',y)
 
     page('Console log')
-    y=paragraph('A practice CSV of 1,000 personal training IDs was pushed as its own commit. The GitHub webhook '
+    y=paragraph(('A practice CSV of 1,000 personal training IDs was pushed as its own commit. The GitHub webhook '
                 'started the main job automatically. Kaggle retrained for five epochs on those rows plus '
-                'exactly 30,000 additional training IDs, then evaluated all 20,200 test IDs.',HEIGHT-76)
-    y=table([('Batch build',str(outcome['build_number'])+' / '+outcome['result']),
+                'exactly 30,000 additional training IDs, then evaluated all 20,200 test IDs.') if outcome else
+                'The training-only practice batch was pushed and automatically started Jenkins build #4. '
+                'Its real Kaggle retraining is still in progress. The final comparison and deployment outcome are pending.',HEIGHT-82)
+    if outcome:
+        y=table([('Batch build',str(outcome['build_number'])+' / '+outcome['result']),
              ('Before batch accuracy',f"{outcome['before']['accuracy']:.6f}"),
              ('Candidate accuracy',f"{batch['accuracy']:.6f}"),
              ('Served after build',f"{outcome['after']['accuracy']:.6f}"),
              ('Decision',outcome['decision']),('Served version',outcome['after']['model_version']),
-             ('Served batch',outcome['after']['trained_on_batch'])],y)
-    y=shot('batch-console','Figure 8. Actual automatic batch build outcome.',y,270)
+                 ('Served batch',outcome['after']['trained_on_batch'])],y)
+        y=shot('batch-console','Figure 8. Actual automatic batch build outcome.',y,270)
     paragraph('The gate uses a strict greater-than comparison. A rejected model leaves the live metrics, '
               'container image digest and checkpoint unchanged. An improved model is validated, published '
               'with latest and build-number tags, health checked and deployed.',y)
@@ -178,11 +189,11 @@ def main():
     page('Speedup')
     speedup=initial['speedup']
     y=table([('Initial full training + evaluation',f"{initial['run_minutes']:.2f} min / {initial['epochs']} epochs"),
-             ('Retrain + evaluation',f"{batch['run_minutes']:.2f} min / {batch['epochs']} epochs"),
+             ('Retrain + evaluation',f"{batch['run_minutes']:.2f} min / {batch['epochs']} epochs" if batch else 'Pending'),
              ('One-GPU benchmark epoch',f"{speedup['one_gpu_epoch_seconds']:.2f} s"),
              ('Two-GPU benchmark epoch',f"{speedup['two_gpu_epoch_seconds']:.2f} s"),
              ('Measured GPU speedup (1-GPU / 2-GPU)',f"{speedup['ratio']:.3f}x"),
-             ('Initial / retrain elapsed time',f"{initial['run_minutes']/batch['run_minutes']:.2f}x"),
+             ('Initial / retrain elapsed time',f"{initial['run_minutes']/batch['run_minutes']:.2f}x" if batch else 'Pending'),
              ('HTTP prediction check',f"{serving['correct']} / 200 = {serving['sample_accuracy']:.2%}"),
              ('Difference from reported accuracy',f"{serving['difference']*100:.2f} percentage points")],HEIGHT-78)
     y=paragraph('Both benchmark epochs used identical starting weights and the same total batch size. '
@@ -200,12 +211,14 @@ def main():
     for file in sorted(EVIDENCE.rglob('*')):
         if file.is_file() and file.suffix in ('.json','.log','.txt','.csv'):
             writer.add_attachment(str(file.relative_to(EVIDENCE)).replace('/','__').replace('\\','__'),file.read_bytes())
-    target=ROOT/'FA23-BCS-119.pdf'
+    for source in ['Dockerfile','kaggle/kernel-metadata.json','scripts/jenkins-build.sh','scripts/pipeline.py']:
+        writer.add_attachment(source.replace('/','__'),(ROOT/source).read_bytes())
+    target=EVIDENCE/'preview.pdf' if args.preview else ROOT/'FA23-BCS-119.pdf'
     with target.open('wb') as stream:
         writer.write(stream)
     reader=PdfReader(target)
     images=sum(len(p.images) for p in reader.pages)
-    if len(reader.pages)>6 or images<8:
+    if len(reader.pages)>6 or (images<8 and not args.preview):
         raise RuntimeError('Report page or screenshot requirement was not met')
     print(json.dumps({'pdf':str(target),'pages':len(reader.pages),'screenshots':images,
                       'generated_utc':datetime.now(timezone.utc).isoformat()},indent=2))

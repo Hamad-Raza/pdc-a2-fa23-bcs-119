@@ -113,7 +113,7 @@ def main():
             cache[index].copy_(torch.from_numpy(array).permute(2,0,1))
     cache_seconds=time.perf_counter()-started
     print('Decoded uint8 cache seconds:',cache_seconds,flush=True)
-    for count,batch in [(1,256),(2,256),(2,512)]:
+    for count,batch in [(1,128),(2,128),(1,256),(2,256),(2,512)]:
         try:
             results.append(trial(model,state,CachedImages(cache,original.labels),count,batch,True))
         except torch.cuda.OutOfMemoryError:

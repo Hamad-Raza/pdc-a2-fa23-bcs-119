@@ -58,8 +58,12 @@ def wait_for_kaggle(kind, reference, *, seconds=43200, interval=60,
     deadline = clock() + seconds
     last = "unknown"
     while True:
-        result = runner(["kaggle", kind, "status", reference], check=False)
-        if result.returncode == 0:
+        try:
+            result = runner(["kaggle", kind, "status", reference], check=False)
+        except (subprocess.TimeoutExpired, OSError):
+            # A hung CLI/network request does not mean Kaggle failed the run.
+            result = None
+        if result is not None and result.returncode == 0:
             last = status_value(result.stdout)
             if last in ("complete", "completed", "ready", "active"):
                 return
@@ -350,6 +354,8 @@ def run(initial=False):
             "training": {key: settings[key] for key in (
                 "initial_epochs", "retrain_epochs", "replay_size", "batch_size", "workers", "learning_rate")},
         }
+        if settings.get('cache_images',False):
+            run_config['training']['cache_images']=True
         (batch_folder / "run.json").write_text(json.dumps(run_config, indent=2) + "\n")
         create_or_version(batch_folder, batch_ref, "Run " + run_id, settings, allow_create=initial)
         if initial:

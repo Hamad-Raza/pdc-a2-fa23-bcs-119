@@ -1,5 +1,6 @@
 """Self-contained Kaggle entrypoint. Images never leave the Food-101 dataset."""
 import csv
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ import sys
 import time
 
 from PIL import Image, ImageOps
+import numpy as np
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
@@ -93,16 +95,60 @@ class FoodImages(Dataset):
         return tensor, self.indices[label]
 
 
+class CachedFoodImages(Dataset):
+    """Optional uint8 cache lives only in Kaggle RAM, never in output artifacts."""
+    def __init__(self, root, rows, classes, training):
+        self.rows = rows
+        self.indices = {label: i for i, label in enumerate(classes)}
+        side = 256 if training else 224
+        required = len(rows) * 3 * side * side
+        meminfo = Path('/proc/meminfo')
+        if meminfo.exists():
+            available = next(int(line.split()[1])*1024 for line in meminfo.read_text().splitlines()
+                             if line.startswith('MemAvailable:'))
+            cgroup = Path('/sys/fs/cgroup')
+            try:
+                limit=(cgroup/'memory.max').read_text().strip()
+                if limit != 'max':
+                    available=min(available,int(limit)-int((cgroup/'memory.current').read_text()))
+            except (FileNotFoundError, ValueError):
+                pass
+            if required + 4*1024**3 > available:
+                raise MemoryError('Insufficient Kaggle RAM for the optional decoded image cache')
+        self.cache = torch.empty((len(rows),3,side,side),dtype=torch.uint8)
+        destination = self.cache.numpy()
+        spatial=transforms.Compose([transforms.Resize(256),transforms.CenterCrop(side)])
+        def decode(row):
+            with Image.open(root/'images'/f'{row[0]}.jpg') as image:
+                return np.array(spatial(ImageOps.exif_transpose(image).convert('RGB')),copy=True).transpose(2,0,1)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for start in range(0,len(rows),128):
+                for offset,array in enumerate(pool.map(decode,rows[start:start+128])):
+                    destination[start+offset]=array
+        self.transform = transforms.Compose([transforms.RandomResizedCrop(224),transforms.RandomHorizontalFlip()]) if training else None
+        print(f'Cached {len(rows)} images: {required/1024**3:.2f} GiB uint8 in Kaggle RAM',flush=True)
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self,index):
+        image = self.cache[index]
+        if self.transform:
+            image=self.transform(image)
+        return image,self.indices[self.rows[index][1]]
+
+
 def loader(root, rows, classes, settings, training):
     workers = settings["workers"]
+    dataset = CachedFoodImages if settings.get('cache_images',False) else FoodImages
     return DataLoader(
-        FoodImages(root, rows, classes, training), batch_size=settings["batch_size"],
+        dataset(root, rows, classes, training), batch_size=settings["batch_size"],
         shuffle=training, num_workers=workers, pin_memory=True,
         persistent_workers=workers > 0,
     )
 
 
-def train_epochs(model, data, epochs, gpu_count, learning_rate, title):
+def train_epochs(model, data, epochs, gpu_count, learning_rate, title, optimized=False):
     wrapped = nn.DataParallel(model, device_ids=list(range(gpu_count))) if gpu_count > 1 else model
     wrapped.train()
     optimizer = torch.optim.AdamW(wrapped.parameters(), lr=learning_rate, weight_decay=1e-4)
@@ -110,12 +156,17 @@ def train_epochs(model, data, epochs, gpu_count, learning_rate, title):
     scaler = torch.amp.GradScaler("cuda")
     loss_fn = nn.CrossEntropyLoss(label_smoothing=0.1)
     elapsed_epochs = []
+    mean = torch.tensor(PREPROCESSING['mean'],device='cuda').view(1,3,1,1) if optimized else None
+    std = torch.tensor(PREPROCESSING['std'],device='cuda').view(1,3,1,1) if optimized else None
     for epoch in range(epochs):
         torch.cuda.synchronize()
         started = time.perf_counter()
         loss_total, correct, count = 0.0, 0, 0
         for images, labels in data:
-            images = images.cuda(non_blocking=True)
+            images = images.to(device='cuda',non_blocking=True,
+                               memory_format=torch.channels_last if optimized else torch.contiguous_format)
+            if optimized:
+                images=images.float().div_(255).sub_(mean).div_(std)
             labels = labels.cuda(non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast(device_type="cuda", dtype=torch.float16):
@@ -139,12 +190,19 @@ def train_epochs(model, data, epochs, gpu_count, learning_rate, title):
 
 
 @torch.inference_mode()
-def evaluate(model, data):
+def evaluate(model, data, optimized=False):
     wrapped = nn.DataParallel(model, device_ids=[0, 1])
     wrapped.eval()
     correct, count = 0, 0
+    mean = torch.tensor(PREPROCESSING['mean'],device='cuda').view(1,3,1,1) if optimized else None
+    std = torch.tensor(PREPROCESSING['std'],device='cuda').view(1,3,1,1) if optimized else None
     for images, labels in data:
-        predictions = wrapped(images.cuda(non_blocking=True)).argmax(1).cpu()
+        images=images.to(device='cuda',non_blocking=True,
+                         memory_format=torch.channels_last if optimized else torch.contiguous_format)
+        if optimized:
+            images=images.float().div_(255).sub_(mean).div_(std)
+        with torch.autocast('cuda',dtype=torch.float16,enabled=optimized):
+            predictions = wrapped(images).argmax(1).cpu()
         correct += (predictions == labels).sum().item()
         count += labels.size(0)
     return correct / count
@@ -219,9 +277,14 @@ def main():
         raise ValueError("Assignment requires 15-20 initial epochs and 5 retraining epochs")
     if settings["replay_size"] != 30000:
         raise ValueError("Assignment requires 30,000 replay images")
+    optimized = bool(settings.get('cache_images',False))
+    if optimized:
+        torch.set_num_threads(2)
+    cache_started=time.perf_counter()
     training_data = loader(root, rows, classes, settings, True)
     test_data = loader(root, [(i, i.split("/")[0]) for i in test_ids], classes, settings, False)
-    model.cuda()
+    cache_seconds=time.perf_counter()-cache_started if optimized else 0
+    model.to(device='cuda',memory_format=torch.channels_last if optimized else torch.contiguous_format)
     speedup = previous.get("speedup") if previous else None
     if not previous:
         # Both measurements start from identical pretrained weights and use the full split.
@@ -230,7 +293,7 @@ def main():
         for count in (1, 2):
             model.load_state_dict(initial_state)
             seed_everything(config["seed"])
-            seconds[count] = train_epochs(model, training_data, 1, count, lr, "benchmark")[0]
+            seconds[count] = train_epochs(model, training_data, 1, count, lr, "benchmark",optimized=optimized)[0]
         model.load_state_dict(initial_state)
         del initial_state
         seed_everything(config["seed"])
@@ -238,9 +301,10 @@ def main():
                    "ratio": seconds[1] / seconds[2]}
         print("GPU epoch speedup:", json.dumps(speedup), flush=True)
     started = time.perf_counter()
-    epoch_times = train_epochs(model, training_data, epochs, 2, lr, "retrain" if previous else "initial")
-    accuracy = evaluate(model, test_data)
-    elapsed_minutes = (time.perf_counter() - started) / 60
+    epoch_times = train_epochs(model, training_data, epochs, 2, lr, "retrain" if previous else "initial",optimized=optimized)
+    accuracy = evaluate(model, test_data,optimized=optimized)
+    # Include the cache preparation cost, excluding only the separate speedup benchmarks.
+    elapsed_minutes = (cache_seconds + time.perf_counter() - started) / 60
     batch_name = Path(run["batch_file"]).stem if run["batch_file"] else "none"
     saved = {
         "architecture": "resnet50", "state_dict": {k: v.cpu() for k, v in model.state_dict().items()},
@@ -257,6 +321,7 @@ def main():
         "run_id": run["run_id"], "epochs": epochs, "training_images": len(rows),
         "test_images": len(test_ids), "speedup": speedup, "epoch_seconds": epoch_times,
         "model_sha256": digest(output / "model.pt"),
+        "cache_images": optimized, "cache_seconds":cache_seconds,
     }
     (output / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
     print(json.dumps(metrics, indent=2), flush=True)

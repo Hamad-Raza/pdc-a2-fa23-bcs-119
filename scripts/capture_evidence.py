@@ -20,6 +20,7 @@ def main():
     parser.add_argument('--scroll-selector')
     parser.add_argument('--text')
     parser.add_argument('--full-page',action='store_true')
+    parser.add_argument('--pretty-json',action='store_true',help='Use Chrome native JSON pretty-print keyboard control')
     parser.add_argument('--width',type=int,default=1440)
     parser.add_argument('--height',type=int,default=1000)
     parser.add_argument('--jenkins-auth-origin')
@@ -63,6 +64,12 @@ def main():
             raise RuntimeError('Authenticated evidence page redirected to login; no screenshot saved')
         page.evaluate('document.fonts.ready')
         page.wait_for_timeout(1200)
+        if args.pretty_json:
+            page.keyboard.press('Tab')
+            page.keyboard.press('Space')
+            page.wait_for_timeout(300)
+            if '\n' not in page.locator('pre').inner_text():
+                raise RuntimeError('The browser JSON formatter did not activate')
         if args.text:
             found=page.evaluate("""needle => {
                 const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);

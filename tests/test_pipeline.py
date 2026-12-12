@@ -29,6 +29,17 @@ class FakeClock:
 
 
 class PipelineTests(unittest.TestCase):
+    def test_status_request_timeout_is_retried_without_failing_gpu_run(self):
+        clock = FakeClock()
+        with patch.object(pipeline, 'command', side_effect=[
+            pipeline.subprocess.TimeoutExpired('kaggle',1800),
+            SimpleNamespace(returncode=0,stdout='complete'),
+        ]) as cli:
+            pipeline.wait_for_kaggle('kernels','owner/kernel/1',runner=cli,
+                                    clock=clock.clock,sleep=clock.sleep,interval=60)
+        self.assertEqual(cli.call_count,2)
+        self.assertEqual(clock.now,60)
+
     def test_resuming_a_submitted_run_does_not_submit_another_gpu_run(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)

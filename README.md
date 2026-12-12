@@ -134,6 +134,8 @@ After deployment, the verification Freestyle job runs `scripts/check_serving.py`
 
 The optional performance job runs `scripts/profile_training.py` on a separate two-T4 notebook. It compares the existing input pipeline against a decoded uint8 RAM cache, GPU normalization, channels-last memory layout and larger batches, using only personal training IDs and their true labels. Any projected full-run times are explicitly labeled estimates. This experiment does not publish a model or alter the live app, checkpoint, image tags or existing first-run timing evidence.
 
+With `--train-candidate`, a measured configuration is eligible for an isolated fresh initial run only when the same total batch fits on both one and two GPUs and its estimated full duration has margin inside the grading range. The fresh run uses its own private batch/checkpoint datasets, trains all 70,700 personal training IDs for 18 epochs and evaluates all 20,200 test IDs. Its actual timer includes preparing the RAM cache, excludes the separate GPU benchmarks, and is never adjusted after measurement. Results are validated and archived without automatic production replacement. The standard pipeline leaves caching disabled unless `cache_images` is enabled in deployment settings after validation.
+
 After real artifacts exist, local serving is available with `.venv/Scripts/python.exe -m uvicorn app.main:app --port 8000`. Docker building requires a running Docker engine; the EC2 server provides one.
 
 ## Grading and submission
