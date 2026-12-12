@@ -42,6 +42,17 @@ def status_value(output):
     return value.rsplit(".", 1)[-1].lower().strip()
 
 
+def submitted_kernel_reference(output, configured_id):
+    version = re.search(r"Kernel version (\d+) successfully pushed", output)
+    if not version or "not valid" in output:
+        raise RuntimeError("Kaggle did not confirm a valid kernel version")
+    returned = re.search(r"https://(?:www\.)?kaggle\.com/code/([^/\s]+)/([^/\s?#]+)", output)
+    kernel = "/".join(returned.groups()) if returned else configured_id
+    if kernel.split("/")[0] != configured_id.split("/")[0]:
+        raise ValueError("Kaggle returned a notebook owned by a different account")
+    return kernel + "/" + version.group(1)
+
+
 def wait_for_kaggle(kind, reference, *, seconds=43200, interval=60,
                     runner=command, clock=time.monotonic, sleep=time.sleep):
     deadline = clock() + seconds
@@ -250,10 +261,62 @@ def deploy(output, metrics, settings, workspace):
     print("model deployed", flush=True)
 
 
+def finish_training(settings, run_config, reference, workspace, *, initial=False, batch=None):
+    wait_for_kaggle("kernels", reference, seconds=settings["kaggle_wait_seconds"], interval=settings["poll_seconds"])
+    output = workspace / "output"
+    output.mkdir()
+    command(["kaggle", "kernels", "output", reference, "-p", output, "--force"])
+    metrics = validate_artifact(output)
+    if metrics.get("run_id") != run_config["run_id"] or metrics["model_version"] != run_config["model_version"]:
+        raise ValueError("Downloaded artifacts are not from the submitted training run")
+    expected_batch = batch.stem if batch else "none"
+    if metrics["trained_on_batch"] != expected_batch:
+        raise ValueError("Downloaded model was trained on the wrong batch")
+    if initial:
+        for filename in ("train.txt", "test.txt"):
+            shutil.copy2(output / filename, ROOT / filename)
+    evidence = ROOT / ".runtime" / ("evidence-" + run_config["model_version"])
+    evidence.mkdir(exist_ok=True)
+    shutil.copy2(output / "metrics.json", evidence / "metrics.json")
+    for logfile in output.glob("*.log"):
+        shutil.copy2(logfile, evidence / logfile.name)
+    baseline = live_metrics(os.environ.get("APP_URL", settings["app_url"]))
+    if baseline:
+        for key in ("gpus", "train_minutes"):
+            if baseline[key] != metrics[key]:
+                raise ValueError(f"Initial training field changed on retrain: {key}")
+    if not should_deploy(metrics, baseline):
+        print("model rejected", flush=True)
+        return
+    deploy(output, metrics, settings, workspace)
+
+
+def resume():
+    pending = ROOT / ".runtime/pending-run.json"
+    state = json.loads(pending.read_text())
+    settings = json.loads((ROOT / "config/deployment.json").read_text())
+    reference = state["reference"]
+    if not reference.startswith(settings["kaggle_username"] + "/") or not re.fullmatch(r"[A-Za-z0-9_-]+/[a-z0-9_-]+/\d+", reference):
+        raise ValueError("Saved Kaggle run does not belong to the configured account")
+    verify_services(settings)
+    print("Resuming submitted Kaggle run:", reference, flush=True)
+    with tempfile.TemporaryDirectory(prefix="resume-", dir=ROOT / ".runtime") as directory:
+        finish_training(settings, state["run_config"], reference, Path(directory),
+                        initial=state["initial"], batch=Path(state["batch"]) if state["batch"] else None)
+    pending.unlink()
+
+
 def run(initial=False):
     batch = None if initial else latest_batch()
     if not initial and batch is None:
         print("No added or changed batch CSV in the latest commit; nothing to retrain.", flush=True)
+        return
+    pending = ROOT / ".runtime/pending-run.json"
+    if pending.exists():
+        state = json.loads(pending.read_text())
+        if state["initial"] != initial or state["batch"] != (str(batch) if batch else None):
+            raise RuntimeError("A different Kaggle run is pending; finish it before submitting a new batch")
+        resume()
         return
     settings_path = ROOT / "config/deployment.json"
     if not settings_path.exists():
@@ -302,46 +365,23 @@ def run(initial=False):
         if metadata["dataset_sources"] != expected_sources:
             raise ValueError("Kaggle sources do not match deployment settings; rerun configure.py")
         result = command(["kaggle", "kernels", "push", "-p", "kaggle/", "--accelerator", "NvidiaTeslaT4"])
-        match = re.search(r"Kernel version (\d+) successfully pushed", result.stdout)
-        if not match or "not valid" in result.stdout:
-            raise RuntimeError("Kaggle did not confirm a valid kernel version")
-        reference = metadata["id"] + "/" + match.group(1)
-        wait_for_kaggle("kernels", reference, seconds=settings["kaggle_wait_seconds"], interval=settings["poll_seconds"])
-        output = workspace / "output"
-        output.mkdir()
-        command(["kaggle", "kernels", "output", reference, "-p", output, "--force"])
-        metrics = validate_artifact(output)
-        if metrics.get("run_id") != run_id or metrics["model_version"] != run_config["model_version"]:
-            raise ValueError("Downloaded artifacts are not from this Jenkins build")
-        expected_batch = batch.stem if batch else "none"
-        if metrics["trained_on_batch"] != expected_batch:
-            raise ValueError("Downloaded model was trained on the wrong batch")
-        if initial:
-            for filename in ("train.txt", "test.txt"):
-                shutil.copy2(output / filename, ROOT / filename)
-        # Persist evidence before temporary files are cleaned, including a rejected run.
-        evidence = runtime / ("evidence-" + run_config["model_version"])
-        evidence.mkdir(exist_ok=True)
-        shutil.copy2(output / "metrics.json", evidence / "metrics.json")
-        for logfile in output.glob("*.log"):
-            shutil.copy2(logfile, evidence / logfile.name)
-        baseline = live_metrics(os.environ.get("APP_URL", settings["app_url"]))
-        if baseline:
-            for key in ("gpus", "train_minutes"):
-                if baseline[key] != metrics[key]:
-                    raise ValueError(f"Initial training field changed on retrain: {key}")
-        if not should_deploy(metrics, baseline):
-            print("model rejected", flush=True)
-            return
-        deploy(output, metrics, settings, workspace)
+        reference = submitted_kernel_reference(result.stdout, metadata["id"])
+        print("Submitted Kaggle run:", reference, flush=True)
+        pending.write_text(json.dumps({"reference":reference, "run_config":run_config, "initial":initial,
+                                      "batch":str(batch) if batch else None}, indent=2) + "\n")
+        finish_training(settings, run_config, reference, workspace, initial=initial, batch=batch)
+        pending.unlink()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("bootstrap", "run"))
+    parser.add_argument("action", choices=("bootstrap", "run", "resume"))
     args = parser.parse_args()
     try:
-        run(initial=args.action == "bootstrap")
+        if args.action == "resume":
+            resume()
+        else:
+            run(initial=args.action == "bootstrap")
     except WaitExpired as exc:
         print(str(exc), file=sys.stderr, flush=True)
         raise SystemExit(2)

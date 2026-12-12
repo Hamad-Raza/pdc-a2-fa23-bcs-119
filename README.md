@@ -111,6 +111,8 @@ Compare candidate accuracy against `/accuracy` from the live app (baseline zero 
 
 The instructor's newer update overrides the PDF's 40-minute kernel timeout. Poll a **specific kernel version** while queued/running, for up to 43,200 seconds (12 hours). Temporary status-query failures are retried. Explicit Kaggle failure/error/cancellation fails the build. If no terminal status arrives within the allowance, exit 2 and configure Jenkins to mark it **UNSTABLE**, preserving the live model and distinguishing an unfinished run from a training failure. Configuration, artifact, or deployment errors remain genuine build failures.
 
+The poller uses Kaggle's returned notebook URL, including any slug normalization. After submission it records the reference and expected artifact identity in `.runtime/pending-run.json`. A retry can run `python scripts/pipeline.py resume` to wait for and deploy the same submitted run without requesting another GPU run. The bootstrap wrapper detects this saved state automatically; a normal batch retry resumes only its own pending batch.
+
 Initial `gpus`/`train_minutes` remain unchanged after retraining. `run_minutes` and GPU benchmark evidence stay in the full metrics file. Evidence copies are stored under `.runtime/evidence-build-*/` for Jenkins archiving.
 
 ## Local verification

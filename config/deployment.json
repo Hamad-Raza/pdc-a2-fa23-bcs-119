@@ -2,7 +2,7 @@
   "kaggle_username": "syedhamadraza",
   "github_username": "Hamad-Raza",
   "dockerhub_username": "hamadsyed848",
-  "kernel_slug": "fa23-bcs-119-food101-training",
+  "kernel_slug": "fa23-bcs-119-food-101-training",
   "batch_dataset_slug": "fa23-bcs-119-food101-batches",
   "checkpoint_dataset_slug": "fa23-bcs-119-food101-checkpoint",
   "app_url": "http://3.27.168.35:8000",

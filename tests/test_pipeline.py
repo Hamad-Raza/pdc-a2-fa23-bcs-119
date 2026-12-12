@@ -29,6 +29,45 @@ class FakeClock:
 
 
 class PipelineTests(unittest.TestCase):
+    def test_resuming_a_submitted_run_does_not_submit_another_gpu_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'config').mkdir()
+            (root/'.runtime').mkdir()
+            (root/'config/deployment.json').write_text(json.dumps({"kaggle_username":"tester"}))
+            state={"reference":"tester/food-101-training/1", "run_config":{"run_id":"a"*32,"model_version":"build-initial-4"}, "initial":True,"batch":None}
+            pending=root/'.runtime/pending-run.json'
+            pending.write_text(json.dumps(state))
+            with patch.object(pipeline,"ROOT",root), patch.object(pipeline,"verify_services"), \
+                 patch.object(pipeline,"finish_training") as finish, patch.object(pipeline,"command") as cli:
+                pipeline.resume()
+            finish.assert_called_once()
+            cli.assert_not_called()
+            self.assertFalse(pending.exists())
+
+    def test_pending_run_is_retained_after_a_recoverable_controller_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'config').mkdir()
+            (root/'.runtime').mkdir()
+            (root/'config/deployment.json').write_text(json.dumps({"kaggle_username":"tester"}))
+            state={"reference":"tester/food-101-training/1", "run_config":{"run_id":"a"*32,"model_version":"build-initial-4"},"initial":True,"batch":None}
+            pending=root/'.runtime/pending-run.json'
+            pending.write_text(json.dumps(state))
+            with patch.object(pipeline,"ROOT",root), patch.object(pipeline,"verify_services"), \
+                 patch.object(pipeline,"finish_training",side_effect=RuntimeError('download temporarily unavailable')):
+                with self.assertRaises(RuntimeError):
+                    pipeline.resume()
+            self.assertTrue(pending.exists())
+
+    def test_polling_uses_the_notebook_url_returned_by_kaggle(self):
+        output = 'Kernel version 1 successfully pushed. Please check progress at https://www.kaggle.com/code/tester/food-101-training'
+        self.assertEqual(pipeline.submitted_kernel_reference(output,'tester/food101-training'), 'tester/food-101-training/1')
+        with self.assertRaises(ValueError):
+            pipeline.submitted_kernel_reference(output, 'otheruser/food101-training')
+        with self.assertRaises(RuntimeError):
+            pipeline.submitted_kernel_reference('Kernel push error', 'tester/food101-training')
+
     def test_missing_private_dataset_is_created_without_status_probe(self):
         settings = {"kaggle_username":"tester", "kaggle_wait_seconds":43200, "poll_seconds":60}
         with patch.object(pipeline, "owned_dataset_refs", return_value=set()), \

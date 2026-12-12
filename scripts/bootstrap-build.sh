@@ -4,4 +4,8 @@ set -eu
 cd "$WORKSPACE"
 CI_PYTHON="${CI_PYTHON:-/opt/pdc-a2/venv/bin/python}"
 export PATH="$(dirname "$CI_PYTHON"):$PATH"
-exec flock "${PDC_TRAINING_LOCK:-/var/lib/jenkins/pdc-a2-kaggle.lock}" "$CI_PYTHON" scripts/pipeline.py bootstrap
+ACTION=bootstrap
+if [ -f .runtime/pending-run.json ]; then
+    ACTION=resume
+fi
+exec flock "${PDC_TRAINING_LOCK:-/var/lib/jenkins/pdc-a2-kaggle.lock}" "$CI_PYTHON" scripts/pipeline.py "$ACTION"
