@@ -1,0 +1,215 @@
+"""Build a six-page report from measured results and genuine browser captures."""
+from datetime import datetime, timezone
+import hashlib
+from io import BytesIO
+import json
+from pathlib import Path
+import textwrap
+
+from pypdf import PdfReader, PdfWriter
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfgen import canvas
+
+ROOT = Path(__file__).resolve().parents[1]
+EVIDENCE = ROOT / 'report/evidence'
+WIDTH, HEIGHT = A4
+MARGIN = 38
+INK = colors.HexColor('#18324b')
+BLUE = colors.HexColor('#156a86')
+
+
+def read(name):
+    return json.loads((EVIDENCE / name).read_text())
+
+
+def main():
+    initial = read('initial/metrics.json')
+    batch = read('batch/metrics.json')
+    serving = read('serving/serving-check.json')
+    outcome = read('batch/outcome.json')
+    if outcome['result'] != 'SUCCESS':
+        raise ValueError('A completed successful batch build is required for the final report')
+    screenshots = ['app', 'accuracy', 'dockerhub', 'jenkins-scm', 'jenkins-trigger',
+                   'jenkins-build-step', 'initial-console', 'batch-console', 'serving-console']
+    for name in screenshots:
+        path = EVIDENCE / (name + '.png')
+        provenance = read(name + '.json')
+        if hashlib.sha256(path.read_bytes()).hexdigest() != provenance['sha256']:
+            raise ValueError('Screenshot does not match its capture provenance: ' + name)
+    memory = BytesIO()
+    c = canvas.Canvas(memory, pagesize=A4)
+    c.setTitle('FA23-BCS-119 - PDC Assignment 2')
+    c.setAuthor('SYED HAMAD RAZA TAQI')
+    page_number = 0
+
+    def page(heading):
+        nonlocal page_number
+        if page_number:
+            c.showPage()
+        page_number += 1
+        c.setFillColor(INK)
+        c.setFont('Helvetica-Bold', 18)
+        c.drawString(MARGIN, HEIGHT - 44, heading)
+        c.setFont('Helvetica', 8)
+        c.drawRightString(WIDTH-MARGIN, HEIGHT-42, 'FA23-BCS-119 | PDC Assignment 2')
+        c.setStrokeColor(BLUE)
+        c.line(MARGIN, HEIGHT-55, WIDTH-MARGIN, HEIGHT-55)
+        c.setFont('Helvetica', 7)
+        c.drawString(MARGIN, 22, 'SYED HAMAD RAZA TAQI | Measured results; original screenshots and logs retained')
+        c.drawRightString(WIDTH-MARGIN, 22, str(page_number) + ' / 6')
+
+    def paragraph(text, y, size=9, width=104):
+        c.setFillColor(INK)
+        c.setFont('Helvetica', size)
+        for line in textwrap.wrap(text, width=width):
+            c.drawString(MARGIN, y, line)
+            y -= size + 4
+        return y - 5
+
+    def shot(name, caption, top, max_height=210, x=MARGIN, width=WIDTH-2*MARGIN):
+        image = ImageReader(str(EVIDENCE / (name + '.png')))
+        iw, ih = image.getSize()
+        scale = min(width/iw, max_height/ih)
+        w, h = iw*scale, ih*scale
+        c.drawImage(image, x, top-h, width=w, height=h)
+        c.setStrokeColor(colors.HexColor('#d2dce4'))
+        c.rect(x, top-h, w, h)
+        c.setFillColor(INK)
+        c.setFont('Helvetica', 7)
+        for i, line in enumerate(textwrap.wrap(caption, width=int(width/3.7))):
+            c.drawString(x, top-h-11-i*9, line)
+        return top-h-30
+
+    def table(rows, y):
+        for index, (label, value) in enumerate(rows):
+            c.setFillColor(colors.HexColor('#edf3f7') if index%2 == 0 else colors.white)
+            c.rect(MARGIN, y-19, WIDTH-2*MARGIN, 22, fill=1, stroke=0)
+            c.setFillColor(INK)
+            c.setFont('Helvetica', 8)
+            c.drawString(MARGIN+6, y-11, str(label))
+            c.drawRightString(WIDTH-MARGIN-6, y-11, str(value))
+            y -= 22
+        return y-12
+
+    def code(source, x, top, columns=62, size=6.7):
+        c.setFillColor(INK)
+        c.setFont('Courier', size)
+        y = top
+        for line in source.splitlines():
+            for part in textwrap.wrap(line, columns, replace_whitespace=False, drop_whitespace=False) or ['']:
+                c.drawString(x, y, part)
+                y -= size+2
+        return y
+
+    page('Architecture')
+    y = paragraph('Food-101 classification with ImageNet-pretrained ResNet-50, two Kaggle T4 GPUs, '
+                  'Jenkins Freestyle automation, a public Docker image and FastAPI serving on AWS EC2.', HEIGHT-76)
+    nodes = [
+        (38, y-70, 'GitHub', 'IDs-only batch CSV'), (218, y-70, 'Jenkins / EC2', 'Webhook + secret bindings'),
+        (398, y-70, 'Kaggle T4 x2', 'Food-101 stays mounted'),
+        (398, y-165, 'Model + metrics', 'Test split evaluation'),
+        (218, y-165, 'Strict accuracy gate', 'Deploy only an improvement'),
+        (38, y-165, 'Docker Hub + app', 'GET /accuracy; POST /predict'),
+    ]
+    for x, yy, title, sub in nodes:
+        c.setFillColor(colors.HexColor('#edf3f7')); c.roundRect(x, yy, 159, 57, 5, fill=1, stroke=0)
+        c.setFillColor(INK); c.setFont('Helvetica-Bold',10); c.drawString(x+9,yy+35,title)
+        c.setFont('Helvetica',7); c.drawString(x+9,yy+16,sub)
+    c.setStrokeColor(BLUE)
+    for x1,y1,x2,y2 in [(197,y-42,218,y-42),(377,y-42,398,y-42),(477,y-70,477,y-108),
+                         (398,y-137,377,y-137),(218,y-137,197,y-137)]:
+        c.line(x1,y1,x2,y2)
+    y -= 190
+    y = paragraph('Personal seed 2091700138. The unchanged instructor split.py creates 70,700 training '
+                  'IDs and 20,200 test IDs; 10,100 reserved IDs are excluded from student practice batches. '
+                  'CSV labels are authoritative. The checkpoint and metrics are checked for identity and SHA-256 agreement.',y)
+    y = table([('Initial test accuracy',f"{initial['accuracy']:.4%}"),
+               ('Initial model',initial['model_version']),('VM','Ubuntu 24.04; 2 vCPU; 8 GiB RAM'),
+               ('Live app','http://3.27.168.35:8000'),('Jenkins','http://3.27.168.35:8080')],y)
+    shot('app','Figure 1. Actual running web application.',y,220)
+
+    page('Jenkins')
+    y = paragraph('Freestyle job: pdc-a2-fa23-bcs-119. SCM tracks */main; a GitHub push triggers SCM '
+                  'polling. Secrets remain in Jenkins. Anonymous read access is enabled; administrative access requires login.',HEIGHT-76)
+    y = shot('jenkins-scm','Figure 2. Actual SCM repository and branch configuration.',y,190)
+    y = shot('jenkins-trigger','Figure 3. Actual GitHub hook trigger configuration.',y,155)
+    y = shot('jenkins-build-step','Figure 4. Actual Execute shell configuration and credential bindings.',y,175)
+    code('#!/usr/bin/env bash\nset -eu\nexport CI_PYTHON=/opt/pdc-a2/venv/bin/python\nbash scripts/jenkins-build.sh',MARGIN,y,110,7)
+
+    page('Dockerfile')
+    y=HEIGHT-76
+    c.setFillColor(INK);c.setFont('Helvetica-Bold',9);c.drawString(MARGIN,y,'Dockerfile');c.drawString(305,y,'kaggle/kernel-metadata.json')
+    left=code((ROOT/'Dockerfile').read_text(),MARGIN,y-16,55,6.4)
+    right=code((ROOT/'kaggle/kernel-metadata.json').read_text(),305,y-16,53,6.4)
+    y=min(left,right)-22
+    y=paragraph('The image packages the real CPU model and its matching metrics, uses an unprivileged user, '
+                'and exposes port 8000 with a health check. Training metadata attaches Food-101, private batch '
+                'and checkpoint datasets. Jenkins explicitly requests NvidiaTeslaT4 on kernel submission.',y)
+    shot('dockerhub','Figure 5. Public Docker Hub repository with latest and versioned image tags.',y,270)
+
+    page('Console log')
+    y=paragraph('Initial bootstrap build #5 completed successfully, published the image, served the model '
+                'and versioned the checkpoint dataset. The API reads the same packaged metrics as the served checkpoint.',HEIGHT-76)
+    y=shot('initial-console','Figure 6. Actual successful initial deployment console.',y,260)
+    y=shot('accuracy','Figure 7. Actual /accuracy response; time is reported without alteration.',y,135)
+    y=paragraph('Important limitation: the initial run took 229.38 measured minutes, outside the 30-90 minute '
+                'grading range. This evidence criterion is not met. The first-run GPU count and time are '
+                'preserved during retraining. No measurements were changed to fit the rubric.',y)
+    paragraph('Complete unedited bootstrap and batch console logs, training metrics, serving verification '
+              'and screenshot provenance are embedded as PDF attachments and supplied in report/evidence/.',y)
+
+    page('Console log')
+    y=paragraph('A practice CSV of 1,000 personal training IDs was pushed as its own commit. The GitHub webhook '
+                'started the main job automatically. Kaggle retrained for five epochs on those rows plus '
+                'exactly 30,000 additional training IDs, then evaluated all 20,200 test IDs.',HEIGHT-76)
+    y=table([('Batch build',str(outcome['build_number'])+' / '+outcome['result']),
+             ('Before batch accuracy',f"{outcome['before']['accuracy']:.6f}"),
+             ('Candidate accuracy',f"{batch['accuracy']:.6f}"),
+             ('Served after build',f"{outcome['after']['accuracy']:.6f}"),
+             ('Decision',outcome['decision']),('Served version',outcome['after']['model_version']),
+             ('Served batch',outcome['after']['trained_on_batch'])],y)
+    y=shot('batch-console','Figure 8. Actual automatic batch build outcome.',y,270)
+    paragraph('The gate uses a strict greater-than comparison. A rejected model leaves the live metrics, '
+              'container image digest and checkpoint unchanged. An improved model is validated, published '
+              'with latest and build-number tags, health checked and deployed.',y)
+
+    page('Speedup')
+    speedup=initial['speedup']
+    y=table([('Initial full training + evaluation',f"{initial['run_minutes']:.2f} min / {initial['epochs']} epochs"),
+             ('Retrain + evaluation',f"{batch['run_minutes']:.2f} min / {batch['epochs']} epochs"),
+             ('One-GPU benchmark epoch',f"{speedup['one_gpu_epoch_seconds']:.2f} s"),
+             ('Two-GPU benchmark epoch',f"{speedup['two_gpu_epoch_seconds']:.2f} s"),
+             ('Measured GPU speedup (1-GPU / 2-GPU)',f"{speedup['ratio']:.3f}x"),
+             ('Initial / retrain elapsed time',f"{initial['run_minutes']/batch['run_minutes']:.2f}x"),
+             ('HTTP prediction check',f"{serving['correct']} / 200 = {serving['sample_accuracy']:.2%}"),
+             ('Difference from reported accuracy',f"{serving['difference']*100:.2f} percentage points")],HEIGHT-78)
+    y=paragraph('Both benchmark epochs used identical starting weights and the same total batch size. '
+                'The observed 0.928x speedup means two GPUs were slightly slower in this implementation. '
+                'The result is consistent with input-pipeline and DataParallel overhead; no profiler was run '
+                'to isolate their individual contributions. The benchmark epochs are separate from full training.',y)
+    y=shot('serving-console','Figure 9. Actual 200-image HTTP verification; the timing criterion is reported separately.',y,250)
+    failures=[name for name,passed in serving['checks'].items() if not passed]
+    paragraph('Verification exceptions: '+(', '.join(failures) if failures else 'none')+'. '
+              'Jenkins and the app must remain running through grading. The instructor collaborator invitation '
+              'and submission form/CUI upload require the student to complete the submission steps.',y)
+    c.save()
+    writer=PdfWriter()
+    writer.append(PdfReader(BytesIO(memory.getvalue())))
+    for file in sorted(EVIDENCE.rglob('*')):
+        if file.is_file() and file.suffix in ('.json','.log','.txt','.csv'):
+            writer.add_attachment(str(file.relative_to(EVIDENCE)).replace('/','__').replace('\\','__'),file.read_bytes())
+    target=ROOT/'FA23-BCS-119.pdf'
+    with target.open('wb') as stream:
+        writer.write(stream)
+    reader=PdfReader(target)
+    images=sum(len(p.images) for p in reader.pages)
+    if len(reader.pages)>6 or images<8:
+        raise RuntimeError('Report page or screenshot requirement was not met')
+    print(json.dumps({'pdf':str(target),'pages':len(reader.pages),'screenshots':images,
+                      'generated_utc':datetime.now(timezone.utc).isoformat()},indent=2))
+
+
+if __name__=='__main__':
+    main()
