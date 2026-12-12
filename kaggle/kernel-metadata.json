@@ -1,0 +1,18 @@
+{
+  "id": "syedhamadraza/fa23-bcs-119-food101-training",
+  "title": "FA23-BCS-119 Food-101 Training",
+  "code_file": "train.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "machine_shape": "NvidiaTeslaT4",
+  "dataset_sources": [
+    "dansbecker/food-101",
+    "syedhamadraza/fa23-bcs-119-food101-batches",
+    "syedhamadraza/fa23-bcs-119-food101-checkpoint"
+  ],
+  "competition_sources": [],
+  "kernel_sources": []
+}

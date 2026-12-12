@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Food Lens · FA23-BCS-119</title>
+<style>
+:root{font-family:system-ui,sans-serif;color:#233b32;background:#f4f5ee}*{box-sizing:border-box}
+body{margin:0}main{max-width:760px;margin:7vh auto;padding:32px}header{border-bottom:1px solid #cdd7c8;padding-bottom:24px}
+.eyebrow{letter-spacing:.13em;font-size:12px;text-transform:uppercase;color:#58735f}h1{font-size:clamp(38px,7vw,64px);margin:14px 0;font-weight:600;letter-spacing:-.04em}
+p{line-height:1.65}section{background:white;border:1px solid #dce3d8;border-radius:16px;padding:28px;margin:28px 0}
+button{background:#254d3b;color:white;border:0;border-radius:8px;padding:13px 23px;font:inherit;cursor:pointer;margin-top:20px}
+button:disabled{opacity:.5;cursor:wait}input{max-width:100%;display:block;margin:20px 0}#preview{display:none;max-width:100%;max-height:280px;border-radius:8px;margin-top:20px}
+#result{font-size:22px;font-weight:600}#status{font-size:14px;color:#58735f}footer{font-size:12px;color:#6a7a6b}
+</style>
+<main><header><div class="eyebrow">101 dishes. One photograph.</div><h1>What’s on your plate?</h1>
+<p>Choose a food photo to find its closest match among 101 food categories.</p></header>
+<section><form id="form"><label for="image">Your food photograph</label><input id="image" name="image" type="file" accept="image/*" required>
+<img id="preview" alt="Selected food photograph"><button id="submit">Identify food</button></form>
+<p id="result" role="status" aria-live="polite"></p><p id="status">Loading model information…</p></section>
+<footer>SYED HAMAD RAZA TAQI · FA23-BCS-119 · Parallel and Distributed Computing</footer></main>
+<script>
+const form=document.querySelector('#form'), input=document.querySelector('#image'), result=document.querySelector('#result'), preview=document.querySelector('#preview');
+let previewUrl;
+input.onchange=()=>{if(previewUrl)URL.revokeObjectURL(previewUrl);if(input.files[0]){previewUrl=URL.createObjectURL(input.files[0]);preview.src=previewUrl;preview.style.display='block'}else{preview.style.display='none'}result.textContent=''};
+fetch('/accuracy').then(r=>{if(!r.ok)throw Error();return r.json()}).then(m=>{document.querySelector('#status').textContent=`Test accuracy: ${(m.accuracy*100).toFixed(1)}% · Model ${m.model_version}`}).catch(()=>{document.querySelector('#status').textContent='Model information is currently unavailable.'});
+form.onsubmit=async e=>{e.preventDefault();const button=document.querySelector('#submit');button.disabled=true;result.textContent='Identifying your dish…';try{const response=await fetch('/predict',{method:'POST',body:new FormData(form)});const data=await response.json();if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'Unable to process the photo.');result.textContent=`${data.label.replaceAll('_',' ')} · ${(data.confidence*100).toFixed(1)}% confidence`}catch(error){result.textContent=error.message}finally{button.disabled=false}};
+</script></html>

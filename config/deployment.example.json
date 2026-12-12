@@ -1,0 +1,19 @@
+{
+  "kaggle_username": "syedhamadraza",
+  "github_username": "Hamad-Raza",
+  "dockerhub_username": "hamadsyed848",
+  "kernel_slug": "fa23-bcs-119-food101-training",
+  "batch_dataset_slug": "fa23-bcs-119-food101-batches",
+  "checkpoint_dataset_slug": "fa23-bcs-119-food101-checkpoint",
+  "app_url": "http://YOUR_VM_PUBLIC_IP:8000",
+  "app_port": 8000,
+  "container_name": "fa23-bcs-119-food101",
+  "kaggle_wait_seconds": 43200,
+  "poll_seconds": 60,
+  "initial_epochs": 18,
+  "retrain_epochs": 5,
+  "replay_size": 30000,
+  "batch_size": 128,
+  "workers": 4,
+  "learning_rate": 0.0003
+}
