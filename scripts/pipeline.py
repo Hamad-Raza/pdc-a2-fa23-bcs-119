@@ -83,12 +83,37 @@ def dataset_metadata(folder, reference, title):
     (folder / "dataset-metadata.json").write_text(json.dumps(payload, indent=2) + "\n")
 
 
+def owned_dataset_refs(expected_user):
+    # Query the authenticated account rather than treating a hidden private slug's
+    # 403 status as an authentication failure. Only account/ID metadata is emitted.
+    script = '''import json
+from kaggle import api
+api.authenticate()
+refs = []
+page = None
+while True:
+    result = api.dataset_list_with_response(mine=True, page_size=200, page_token=page)
+    refs.extend(item.ref for item in (result.datasets or []))
+    page = result.next_page_token
+    if not page:
+        break
+print(json.dumps({"username": api.get_config_value("username"), "datasets": refs}))
+'''
+    result = command([sys.executable, "-c", script], quiet=True)
+    data = json.loads(result.stdout)
+    if data.get("username") != expected_user:
+        raise RuntimeError("Kaggle token account does not match configured owner " + expected_user)
+    return set(data["datasets"])
+
+
 def create_or_version(folder, reference, message, settings, *, allow_create=False):
+    if allow_create and reference not in owned_dataset_refs(settings["kaggle_username"]):
+        command(["kaggle", "datasets", "create", "-p", folder, "--keep-tabular"])
+        wait_for_kaggle("datasets", reference, seconds=settings["kaggle_wait_seconds"], interval=settings["poll_seconds"])
+        return
     result = command(["kaggle", "datasets", "status", reference], check=False)
     if result.returncode == 0:
         command(["kaggle", "datasets", "version", "-p", folder, "-m", message, "--keep-tabular"])
-    elif allow_create and re.search(r"\b404\b|not found|does not exist", result.stdout, re.I):
-        command(["kaggle", "datasets", "create", "-p", folder, "--keep-tabular"])
     else:
         raise RuntimeError(f"Cannot access dataset {reference}. Check credentials and run bootstrap first.")
     wait_for_kaggle("datasets", reference, seconds=settings["kaggle_wait_seconds"], interval=settings["poll_seconds"])
@@ -265,8 +290,7 @@ def run(initial=False):
         (batch_folder / "run.json").write_text(json.dumps(run_config, indent=2) + "\n")
         create_or_version(batch_folder, batch_ref, "Run " + run_id, settings, allow_create=initial)
         if initial:
-            status = command(["kaggle", "datasets", "status", checkpoint_ref], check=False)
-            if status.returncode != 0:
+            if checkpoint_ref not in owned_dataset_refs(settings["kaggle_username"]):
                 placeholder = workspace / "empty-checkpoint"
                 dataset_metadata(placeholder, checkpoint_ref, "FA23-BCS-119 Food101 Checkpoint")
                 (placeholder / "README.txt").write_text("Initial training has not produced a model yet.\n")

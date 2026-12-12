@@ -29,6 +29,30 @@ class FakeClock:
 
 
 class PipelineTests(unittest.TestCase):
+    def test_missing_private_dataset_is_created_without_status_probe(self):
+        settings = {"kaggle_username":"tester", "kaggle_wait_seconds":43200, "poll_seconds":60}
+        with patch.object(pipeline, "owned_dataset_refs", return_value=set()), \
+             patch.object(pipeline, "command") as cli, patch.object(pipeline, "wait_for_kaggle") as wait:
+            pipeline.create_or_version(Path('batch'), 'tester/private-batch', 'initial', settings, allow_create=True)
+        self.assertEqual(cli.call_args.args[0][:3], ['kaggle','datasets','create'])
+        self.assertNotIn('--public', cli.call_args.args[0])
+        self.assertEqual(cli.call_count, 1)
+        wait.assert_called_once()
+
+    def test_existing_private_dataset_gets_a_new_version(self):
+        settings = {"kaggle_username":"tester", "kaggle_wait_seconds":43200, "poll_seconds":60}
+        with patch.object(pipeline, "owned_dataset_refs", return_value={'tester/private-batch'}), \
+             patch.object(pipeline, "command", return_value=SimpleNamespace(returncode=0,stdout='ready')) as cli, \
+             patch.object(pipeline, "wait_for_kaggle"):
+            pipeline.create_or_version(Path('batch'), 'tester/private-batch', 'batch_01', settings, allow_create=True)
+        self.assertEqual(cli.call_args.args[0][:3], ['kaggle','datasets','version'])
+
+    def test_wrong_kaggle_account_cannot_create_datasets(self):
+        response = SimpleNamespace(returncode=0, stdout=json.dumps({"username":"otheruser","datasets":[]}))
+        with patch.object(pipeline, "command", return_value=response):
+            with self.assertRaisesRegex(RuntimeError, 'does not match'):
+                pipeline.owned_dataset_refs('tester')
+
     def test_both_credentials_are_checked_when_one_is_invalid(self):
         with patch.object(pipeline, "verify_dockerhub_access", side_effect=RuntimeError('Docker token rejected')), \
              patch.object(pipeline, "command", return_value=SimpleNamespace(returncode=1, stdout='')) as cli:
