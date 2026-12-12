@@ -87,6 +87,15 @@ def build_verification_job():
     return ET.tostring(project, encoding='utf-8', xml_declaration=True)
 
 
+def build_profile_job():
+    project = ET.fromstring(build_verification_job())
+    project.find('description').text = 'Separate T4 x2 performance experiment on personal training IDs. Does not change the live app, Docker tags, checkpoint or reported training time.'
+    project.find('builders/hudson.tasks.Shell/command').text = '#!/usr/bin/env bash\nset -eu\nexport PATH="/opt/pdc-a2/venv/bin:$PATH"\nexec flock /var/lib/jenkins/pdc-a2-kaggle.lock /opt/pdc-a2/venv/bin/python scripts/profile_training.py\n'
+    project.find('publishers/hudson.tasks.ArtifactArchiver/artifacts').text = '.runtime/performance-*/**'
+    ET.indent(project, space='  ')
+    return ET.tostring(project, encoding='utf-8', xml_declaration=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / ".runtime/jenkins-jobs")
@@ -99,6 +108,9 @@ def main():
         print(output)
     output=args.output/(JOB_NAME+'-verify.xml')
     output.write_bytes(build_verification_job()+b'\n')
+    print(output)
+    output=args.output/(JOB_NAME+'-profile.xml')
+    output.write_bytes(build_profile_job()+b'\n')
     print(output)
 
 

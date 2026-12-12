@@ -135,7 +135,7 @@ def main():
                   'polling. Secrets remain in Jenkins. Anonymous read access is enabled; administrative access requires login.',HEIGHT-76)
     y = shot('jenkins-scm','Figure 2. Actual SCM repository and branch configuration.',y,190)
     y = shot('jenkins-trigger','Figure 3. Actual GitHub hook trigger configuration.',y,155)
-    y = shot('jenkins-build-step','Figure 4. Actual Execute shell configuration and credential bindings.',y,175)
+    y = shot('jenkins-build-step','Figure 4. Actual Execute shell command.',y,175)
     code('#!/usr/bin/env bash\nset -eu\nexport CI_PYTHON=/opt/pdc-a2/venv/bin/python\nbash scripts/jenkins-build.sh',MARGIN,y,110,7)
 
     page('Dockerfile')

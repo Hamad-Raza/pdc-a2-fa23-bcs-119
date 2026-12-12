@@ -64,8 +64,22 @@ def main():
         page.evaluate('document.fonts.ready')
         page.wait_for_timeout(1200)
         if args.text:
-            locator=page.get_by_text(args.text,exact=False)
-            locator.first.scroll_into_view_if_needed()
+            found=page.evaluate("""needle => {
+                const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+                let node;
+                while(node=walker.nextNode()) {
+                    const index=node.textContent.indexOf(needle);
+                    if(index>=0 && node.parentElement.getBoundingClientRect().height>0) {
+                        const range=document.createRange();
+                        range.setStart(node,index);range.setEnd(node,index+needle.length);
+                        window.scrollTo(0,Math.max(0,range.getBoundingClientRect().top+window.scrollY-window.innerHeight/2));
+                        return true;
+                    }
+                }
+                return false;
+            }""",args.text)
+            if not found:
+                raise RuntimeError('Required evidence text is absent from the actual page')
         if args.scroll_selector:
             page.locator(args.scroll_selector).first.evaluate("el => el.parentElement.scrollIntoView({block:'center'})")
         if args.selector:

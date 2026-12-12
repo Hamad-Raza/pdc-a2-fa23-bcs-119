@@ -132,6 +132,8 @@ Tests use a temporary synthetic checkpoint for real inference and synthetic meta
 
 After deployment, the verification Freestyle job runs `scripts/check_serving.py`. Its separate CPU Kaggle notebook reads 200 IDs from the personal test split and sends the images directly to `/predict`. It records measured accuracy, the gap from `/accuracy`, API shape, initial GPU/time evidence, and model-version stability in `serving-check.json` and `prediction-check.csv`. Dataset images are not saved on EC2 or in Git.
 
+The optional performance job runs `scripts/profile_training.py` on a separate two-T4 notebook. It compares the existing input pipeline against a decoded uint8 RAM cache, GPU normalization, channels-last memory layout and larger batches, using only personal training IDs and their true labels. Any projected full-run times are explicitly labeled estimates. This experiment does not publish a model or alter the live app, checkpoint, image tags or existing first-run timing evidence.
+
 After real artifacts exist, local serving is available with `.venv/Scripts/python.exe -m uvicorn app.main:app --port 8000`. Docker building requires a running Docker engine; the EC2 server provides one.
 
 ## Grading and submission
