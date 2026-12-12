@@ -17,3 +17,6 @@ kaggle.json
 *.key
 report/screenshots/*
 !report/screenshots/.gitkeep
+report/evidence/
+FA23-BCS-119.pdf
+.venv-report/

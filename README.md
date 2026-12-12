@@ -43,6 +43,8 @@ scripts/pipeline.py           Kaggle polling, artifact validation, gate, deploym
 scripts/jenkins-build.sh      Jenkins Execute shell entrypoint
 scripts/bootstrap-build.sh    Initial training entrypoint with a shared Kaggle lock
 scripts/render_jenkins_jobs.py Generate disabled Freestyle job configurations
+scripts/check_serving.py       CPU-only Kaggle test of the deployed API on 200 test images
+scripts/capture_evidence.py    Capture genuine browser screenshots with provenance metadata
 scripts/setup-ubuntu.sh       Fresh Ubuntu 24.04 server installation
 scripts/configure.py          Write account settings without credentials
 scripts/make_batch.py         Create practice data exclusively from train.txt
@@ -74,7 +76,7 @@ It verifies 70,700 train IDs and 20,200 test IDs. The remaining 10,100 images ar
 
 Initial run: ImageNet-pretrained ResNet-50, 18 epochs, mixed precision and `DataParallel` on two T4 GPUs. Before the full initial run, benchmark one complete training epoch on each GPU configuration from the same initial weights and with the same total batch size. Benchmark updates are discarded. The measured initial training duration includes the full training and final test evaluation; benchmark durations are recorded separately.
 
-Later runs: load the last deployed checkpoint, train five epochs on the new batch plus a random sample of 30,000 personal training images, then evaluate the unchanged full test split. A replay ID duplicated in the batch is included once with the supplied batch label.
+Later runs: load the last deployed checkpoint, train five epochs on the new batch plus a random sample of exactly 30,000 additional personal training images, then evaluate the unchanged full test split. The replay sample excludes batch IDs, preserving every supplied batch label and the required replay count.
 
 Start the first full training/deployment from the configured server, with credentials available:
 
@@ -127,6 +129,8 @@ python -m venv .venv
 ```
 
 Tests use a temporary synthetic checkpoint for real inference and synthetic metadata for split validation. They do not produce a submission model or training results.
+
+After deployment, the verification Freestyle job runs `scripts/check_serving.py`. Its separate CPU Kaggle notebook reads 200 IDs from the personal test split and sends the images directly to `/predict`. It records measured accuracy, the gap from `/accuracy`, API shape, initial GPU/time evidence, and model-version stability in `serving-check.json` and `prediction-check.csv`. Dataset images are not saved on EC2 or in Git.
 
 After real artifacts exist, local serving is available with `.venv/Scripts/python.exe -m uvicorn app.main:app --port 8000`. Docker building requires a running Docker engine; the EC2 server provides one.
 

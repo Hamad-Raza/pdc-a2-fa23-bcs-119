@@ -77,6 +77,17 @@ class AppTests(unittest.TestCase):
 
 
 class BatchTests(unittest.TestCase):
+    def test_replay_adds_exactly_thirty_thousand_images_beyond_the_batch(self):
+        train_ids = [f"apple_pie/{index}" for index in range(32000)]
+        batch = [(image_id, "pizza") for image_id in train_ids[:1000]]
+        rows = training.retraining_rows(train_ids, batch, seed=119)
+        self.assertEqual(len(rows), 31000)
+        self.assertEqual(rows[:1000], batch)
+        replay_ids = [image_id for image_id, _ in rows[1000:]]
+        self.assertEqual(len(set(replay_ids)), 30000)
+        self.assertFalse(set(replay_ids) & set(train_ids[:1000]))
+        self.assertTrue(set(replay_ids) <= set(train_ids))
+
     def read(self, body, test_ids=None):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "batch.csv"

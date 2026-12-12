@@ -73,6 +73,20 @@ def build_job(initial=False):
     return ET.tostring(project, encoding="utf-8", xml_declaration=True)
 
 
+def build_verification_job():
+    project = ET.fromstring(build_job(False))
+    project.find('description').text = 'CPU-only Kaggle HTTP verification on 200 personal test images; reports measured rubric checks without downloading Food-101 to EC2.'
+    project.find('triggers').clear()
+    project.find('builders/hudson.tasks.Shell/command').text = '#!/usr/bin/env bash\nset -eu\nexport PATH="/opt/pdc-a2/venv/bin:$PATH"\nexec flock /var/lib/jenkins/pdc-a2-kaggle.lock /opt/pdc-a2/venv/bin/python scripts/check_serving.py\n'
+    project.find('publishers/hudson.tasks.ArtifactArchiver/artifacts').text = '.runtime/serving-check-*/**'
+    bindings = project.find('buildWrappers/org.jenkinsci.plugins.credentialsbinding.impl.SecretBuildWrapper/bindings')
+    for binding in list(bindings):
+        if binding.findtext('variable') == 'DOCKERHUB_TOKEN':
+            bindings.remove(binding)
+    ET.indent(project, space='  ')
+    return ET.tostring(project, encoding='utf-8', xml_declaration=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / ".runtime/jenkins-jobs")
@@ -83,6 +97,9 @@ def main():
         output = args.output / (name + ".xml")
         output.write_bytes(build_job(initial) + b"\n")
         print(output)
+    output=args.output/(JOB_NAME+'-verify.xml')
+    output.write_bytes(build_verification_job()+b'\n')
+    print(output)
 
 
 if __name__ == "__main__":

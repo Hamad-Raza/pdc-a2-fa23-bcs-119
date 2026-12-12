@@ -63,6 +63,15 @@ def read_batch(path, classes, test_ids, all_ids):
     return rows
 
 
+def retraining_rows(train_ids, batch, seed, replay_size=30000):
+    batch_ids = {image_id for image_id, _ in batch}
+    candidates = [image_id for image_id in train_ids if image_id not in batch_ids]
+    if len(candidates) < replay_size:
+        raise ValueError("Not enough training images for the required replay sample")
+    replay_ids = random.Random(seed).sample(candidates, replay_size)
+    return batch + [(image_id, image_id.split("/")[0]) for image_id in replay_ids]
+
+
 class FoodImages(Dataset):
     def __init__(self, root, rows, classes, training):
         self.root, self.rows = root, rows
@@ -199,10 +208,7 @@ def main():
             raise ValueError("Checkpoint exists: supply a new batch instead of an initial run")
         all_ids = set(read_ids(root / "meta" / "train.txt") + read_ids(root / "meta" / "test.txt"))
         batch = read_batch(bundle / run["batch_file"], set(classes), set(test_ids), all_ids)
-        replay_ids = random.Random(config["seed"] + run["replay_seed"]).sample(train_ids, settings["replay_size"])
-        # Keep supplied labels for IDs also sampled for replay.
-        batch_ids = {image_id for image_id, _ in batch}
-        rows = batch + [(image_id, image_id.split("/")[0]) for image_id in replay_ids if image_id not in batch_ids]
+        rows = retraining_rows(train_ids, batch, config["seed"] + run["replay_seed"], settings["replay_size"])
         epochs, lr = settings["retrain_epochs"], settings["learning_rate"] / 10
     else:
         if run["batch_file"] is not None:
