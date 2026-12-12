@@ -1,5 +1,6 @@
 """Jenkins orchestration. Uses stdlib plus the Kaggle CLI; no GPU on Jenkins."""
 import argparse
+import base64
 from datetime import datetime, timezone
 import json
 import os
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -116,6 +118,43 @@ def model_version(build_number, initial=False):
     return "build-" + ("initial-" if initial else "") + build
 
 
+def verify_dockerhub_access(settings):
+    token = os.environ.get("DOCKERHUB_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("The dockerhub-token credential is empty")
+    username = settings["dockerhub_username"]
+    repository = username + "/fa23-bcs-119-food101"
+    query = urllib.parse.urlencode({"service": "registry.docker.io", "scope": "repository:" + repository + ":pull,push"})
+    authorization = base64.b64encode((username + ":" + token).encode()).decode()
+    request = urllib.request.Request("https://auth.docker.io/token?" + query,
+                                     headers={"Authorization": "Basic " + authorization})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.load(response)
+        bearer = payload.get("token") or payload.get("access_token")
+        segment = bearer.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"Docker Hub rejected its credential (HTTP {error.code}); check the username and token") from None
+    except (ValueError, KeyError, IndexError, AttributeError):
+        raise RuntimeError("Could not verify Docker Hub repository permissions") from None
+    granted = set()
+    for access in claims.get("access", []):
+        if access.get("type") == "repository" and access.get("name") == repository:
+            granted.update(access.get("actions", []))
+    if not {"pull", "push"} <= granted:
+        raise RuntimeError("Docker Hub token needs read/write access to " + repository)
+    print("Docker Hub repository read/write access verified", flush=True)
+
+
+def verify_services(settings):
+    verify_dockerhub_access(settings)
+    result = command(["kaggle", "datasets", "list", "--mine", "--page-size", "1"], check=False, quiet=True)
+    if result.returncode:
+        raise RuntimeError("Kaggle credential check failed; check the kaggle-token API token in Jenkins")
+    print("Kaggle API credential verified", flush=True)
+
+
 def wait_for_app(url, expected_version, *, attempts=60):
     for _ in range(attempts):
         try:
@@ -195,6 +234,7 @@ def run(initial=False):
     help_output = command(["kaggle", "kernels", "push", "--help"], quiet=True).stdout
     if "--accelerator" not in help_output:
         raise RuntimeError("Upgrade the Kaggle CLI: --accelerator is required")
+    verify_services(settings)
     run_id = uuid.uuid4().hex
     version = model_version(os.environ.get("BUILD_NUMBER"), initial=initial)
     runtime = ROOT / ".runtime"

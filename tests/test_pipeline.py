@@ -1,4 +1,6 @@
 import json
+import base64
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -27,6 +29,28 @@ class FakeClock:
 
 
 class PipelineTests(unittest.TestCase):
+    def test_registry_requires_push_permission_before_gpu_training(self):
+        settings = {"dockerhub_username": "tester"}
+        for actions, accepted in ((["pull"], False), (["pull", "push"], True)):
+            claims = {"access": [{"type": "repository", "name": "tester/fa23-bcs-119-food101", "actions": actions}]}
+            payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+            response = json.dumps({"token": "header." + payload + ".signature"}).encode()
+            with patch.dict(pipeline.os.environ, DOCKERHUB_TOKEN="synthetic-test-token"), \
+                 patch.object(pipeline.urllib.request, "urlopen", return_value=BytesIO(response)):
+                if accepted:
+                    pipeline.verify_dockerhub_access(settings)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "read/write"):
+                        pipeline.verify_dockerhub_access(settings)
+
+    def test_invalid_registry_token_is_redacted(self):
+        error = pipeline.urllib.error.HTTPError('https://auth.docker.io/token', 401, 'unauthorized', {}, None)
+        with patch.dict(pipeline.os.environ, DOCKERHUB_TOKEN="synthetic-test-token"), \
+             patch.object(pipeline.urllib.request, "urlopen", side_effect=error):
+            with self.assertRaisesRegex(RuntimeError, 'HTTP 401') as caught:
+                pipeline.verify_dockerhub_access({"dockerhub_username": "tester"})
+        self.assertNotIn('synthetic-test-token', str(caught.exception))
+
     def test_bootstrap_and_batch_jobs_use_distinct_versions(self):
         self.assertEqual(pipeline.model_version("1", initial=True), "build-initial-1")
         self.assertEqual(pipeline.model_version("1"), "build-1")
@@ -193,6 +217,7 @@ class PipelineTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0, stdout=out)
             with patch.object(pipeline, "ROOT", root), patch.object(pipeline, "latest_batch", return_value=Path("data/batch_01.csv")), \
                  patch.object(pipeline, "command", side_effect=runner), patch.object(pipeline, "wait_for_kaggle"), \
+                 patch.object(pipeline, "verify_services"), \
                  patch.object(pipeline, "live_metrics", return_value=metrics(.8)), patch.object(pipeline, "deploy") as deploy:
                 pipeline.run()
             deploy.assert_not_called()
