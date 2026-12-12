@@ -14,14 +14,32 @@ from scripts.pipeline import (command,submitted_kernel_reference,wait_for_kaggle
 from app.artifact import validate_artifact
 
 
+def download_when_finished(settings,reference,output):
+    try:
+        wait_for_kaggle('kernels',reference,seconds=settings['kaggle_wait_seconds'],interval=settings['poll_seconds'])
+    except WaitExpired:
+        raise
+    except RuntimeError:
+        command(['kaggle','kernels','output',reference,'-p',output,'--force'],check=False)
+        for logfile in output.glob('*.log'):
+            text=logfile.read_text(errors='replace')
+            try:
+                text=''.join(row.get('data','') for row in json.loads(text))
+            except (ValueError,TypeError,AttributeError):
+                pass
+            print('Actual failed Kaggle log tail:',logfile.name,flush=True)
+            print('\n'.join(text.splitlines()[-45:]),flush=True)
+        raise
+    command(['kaggle','kernels','output',reference,'-p',output,'--force'])
+
+
 def finish_candidate(settings,state,pending):
     reference=state['reference']
     if not reference.startswith(settings['kaggle_username']+'/'):
         raise ValueError('Candidate reference owner does not match settings')
     output=ROOT/state['output']
     output.mkdir(parents=True,exist_ok=True)
-    wait_for_kaggle('kernels',reference,seconds=settings['kaggle_wait_seconds'],interval=settings['poll_seconds'])
-    command(['kaggle','kernels','output',reference,'-p',output,'--force'])
+    download_when_finished(settings,reference,output)
     metrics=validate_artifact(output)
     run=state['run']
     if metrics['run_id']!=run['run_id'] or metrics['model_version']!=run['model_version'] or metrics['trained_on_batch']!='none':
@@ -78,6 +96,9 @@ def train_candidate(settings,config,folder,profile):
     run['training'].update({'batch_size':selected['batch_size'],'workers':2,'cache_images':True})
     # Smaller batches perform more optimizer updates per epoch.
     run['training']['learning_rate']*=min(1,selected['batch_size']/128)
+    if profile.get('backend')=='ddp':
+        run['training']['distributed']=True
+        shutil.copy2(ROOT/'kaggle/ddp_worker.py',batch_folder/'ddp_worker.py')
     (batch_folder/'run.json').write_text(json.dumps(run,indent=2)+'\n')
     create_or_version(batch_folder,batch_ref,'Fresh initial '+run_id,settings,allow_create=True)
     create_or_version(checkpoint,checkpoint_ref,'Initialize isolated experiment',settings,allow_create=True)
@@ -100,6 +121,7 @@ def train_candidate(settings,config,folder,profile):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--train-candidate',action='store_true',help='After measured profiling, run an isolated fresh initial candidate only if the estimated time fits')
+    parser.add_argument('--ddp',action='store_true',help='Measure one GPU per process instead of DataParallel')
     args=parser.parse_args()
     settings=json.loads((ROOT/'config/deployment.json').read_text())
     config=json.loads((ROOT/'config/FA23-BCS-119.json').read_text())
@@ -110,19 +132,28 @@ def main():
     folder=ROOT/'.runtime'/('performance-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
     code=folder/'notebook';out=folder/'output'
     code.mkdir(parents=True);out.mkdir()
-    shutil.copy2(ROOT/'kaggle/profile/profile.py',code/'profile.py')
-    identifier=settings['kaggle_username']+'/fa23-bcs-119-performance-profile'
-    metadata={'id':identifier,'title':'FA23 BCS 119 Performance Profile','code_file':'profile.py',
+    filename='benchmark_ddp.py' if args.ddp else 'benchmark_training.py'
+    shutil.copy2(ROOT/'kaggle/profile'/filename,code/filename)
+    sources=[config['dataset'],settings['kaggle_username']+'/'+settings['batch_dataset_slug']]
+    if args.ddp:
+        tools=folder/'tools';reference=settings['kaggle_username']+'/fa23-bcs-119-ddp-tools'
+        dataset_metadata(tools,reference,'FA23 BCS119 DDP Tools')
+        for source,name in [(ROOT/'config/FA23-BCS-119.json','FA23-BCS-119.json'),(ROOT/'split.py','split.py'),
+                            (ROOT/'kaggle/ddp_worker.py','ddp_worker.py'),(ROOT/'kaggle/train.py','training_helpers.py')]:
+            shutil.copy2(source,tools/name)
+        create_or_version(tools,reference,'DDP performance helpers',settings,allow_create=True)
+        sources=[config['dataset'],reference]
+    identifier=settings['kaggle_username']+('/fa23-bcs-119-ddp-profile' if args.ddp else '/fa23-bcs-119-performance-profile')
+    metadata={'id':identifier,'title':'FA23 BCS 119 DDP Profile' if args.ddp else 'FA23 BCS 119 Performance Profile','code_file':filename,
               'language':'python','kernel_type':'script','is_private':True,'enable_gpu':True,
               'enable_internet':True,'machine_shape':'NvidiaTeslaT4',
-              'dataset_sources':[config['dataset'],settings['kaggle_username']+'/'+settings['batch_dataset_slug']],
+              'dataset_sources':sources,
               'competition_sources':[],'kernel_sources':[]}
     (code/'kernel-metadata.json').write_text(json.dumps(metadata,indent=2)+'\n')
     pushed=command(['kaggle','kernels','push','-p',code,'--accelerator','NvidiaTeslaT4'])
     reference=submitted_kernel_reference(pushed.stdout,identifier)
     (folder/'submission.json').write_text(json.dumps({'reference':reference},indent=2)+'\n')
-    wait_for_kaggle('kernels',reference,seconds=settings['kaggle_wait_seconds'],interval=settings['poll_seconds'])
-    command(['kaggle','kernels','output',reference,'-p',out,'--force'])
+    download_when_finished(settings,reference,out)
     profile=json.loads((out/'performance-profile.json').read_text())
     print(json.dumps(profile,indent=2),flush=True)
     if args.train_candidate:

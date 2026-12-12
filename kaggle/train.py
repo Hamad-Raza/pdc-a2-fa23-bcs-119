@@ -3,11 +3,14 @@ import csv
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from PIL import Image, ImageOps
@@ -148,6 +151,85 @@ def loader(root, rows, classes, settings, training):
     )
 
 
+def write_uint8_cache(root,rows,path,training):
+    """Write only inside Kaggle temporary storage; workers share the mapped file."""
+    side=256 if training else 224
+    required=len(rows)*3*side*side
+    path=Path(path)
+    if shutil.disk_usage(path.parent).free<required+2*1024**3:
+        raise RuntimeError('Insufficient Kaggle temporary disk space for the decoded cache')
+    destination=np.lib.format.open_memmap(path,mode='w+',dtype=np.uint8,shape=(len(rows),3,side,side))
+    spatial=transforms.Compose([transforms.Resize(256),transforms.CenterCrop(side)])
+    def decode(row):
+        with Image.open(root/'images'/f'{row[0]}.jpg') as image:
+            return np.array(spatial(ImageOps.exif_transpose(image).convert('RGB')),copy=True).transpose(2,0,1)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for start in range(0,len(rows),128):
+            for offset,array in enumerate(pool.map(decode,rows[start:start+128])):
+                destination[start+offset]=array
+    destination.flush()
+    del destination
+    print(f'Kaggle-only mapped cache: {len(rows)} images, {required/1024**3:.2f} GiB',flush=True)
+
+
+def launch_ddp(worker,folder,configuration,gpus):
+    config_path=folder/(configuration['phase']+'-'+str(gpus)+'-config.json')
+    result_path=folder/(configuration['phase']+'-'+str(gpus)+'-result.json')
+    configuration=dict(configuration,result=str(result_path))
+    config_path.write_text(json.dumps(configuration,indent=2)+'\n')
+    environment=os.environ.copy()
+    environment.update({'OMP_NUM_THREADS':'1','NCCL_DEBUG':'WARN','PYTHONDONTWRITEBYTECODE':'1'})
+    subprocess.run([sys.executable,'-m','torch.distributed.run','--standalone',
+                    '--nproc_per_node='+str(gpus),str(worker),'--config',str(config_path)],
+                   env=environment,check=True)
+    result=json.loads(result_path.read_text())
+    if result['gpus']!=gpus:
+        raise ValueError('Distributed worker result has the wrong GPU process count')
+    return result
+
+
+def distributed_training(model,root,rows,test_ids,classes,settings,config,epochs,lr,bundle,previous):
+    worker=bundle/'ddp_worker.py'
+    if not worker.is_file():
+        raise ValueError('The private batch dataset must include the actual ddp_worker.py source')
+    temporary=Path('/kaggle/temp');temporary.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='pdc-ddp-',dir=temporary) as directory:
+        folder=Path(directory)
+        cache_started=time.perf_counter()
+        train_cache=folder/'train.npy';test_cache=folder/'test.npy'
+        write_uint8_cache(root,rows,train_cache,True)
+        write_uint8_cache(root,[(i,i.split('/')[0]) for i in test_ids],test_cache,False)
+        cache_seconds=time.perf_counter()-cache_started
+        initial=folder/'starting.pt'
+        torch.save({k:v.detach().cpu() for k,v in model.state_dict().items()},initial)
+        indices={label:index for index,label in enumerate(classes)}
+        common={'seed':config['seed'],'starting_state':str(initial),'train_cache':str(train_cache),
+                'train_labels':[indices[label] for _,label in rows],
+                'batch_size':settings['batch_size'],'workers':2,'learning_rate':lr,
+                'mean':PREPROCESSING['mean'],'std':PREPROCESSING['std']}
+        speedup=previous.get('speedup') if previous else None
+        if not previous:
+            measurements={}
+            for count in (1,2):
+                report=launch_ddp(worker,folder,dict(common,phase='benchmark',epochs=1),count)
+                measurements[count]=report['epoch_seconds'][0]
+            speedup={'one_gpu_epoch_seconds':measurements[1],'two_gpu_epoch_seconds':measurements[2],
+                     'ratio':measurements[1]/measurements[2]}
+            print('Measured DDP epoch speedup:',json.dumps(speedup),flush=True)
+        trained=folder/'trained-state.pt'
+        full=dict(common,phase='retrain' if previous else 'initial',epochs=epochs,
+                  test_cache=str(test_cache),test_labels=[indices[i.split('/')[0]] for i in test_ids],
+                  save_state=str(trained))
+        started=time.perf_counter()
+        report=launch_ddp(worker,folder,full,2)
+        elapsed=(cache_seconds+time.perf_counter()-started)/60
+        if report['training_images']!=len(rows) or report['test_images']!=20200:
+            raise ValueError('Distributed training/evaluation used the wrong personal split')
+        state=torch.load(trained,map_location='cpu',weights_only=True)
+        model.load_state_dict(state)
+        return report['accuracy'],report['epoch_seconds'],speedup,elapsed,cache_seconds
+
+
 def train_epochs(model, data, epochs, gpu_count, learning_rate, title, optimized=False):
     wrapped = nn.DataParallel(model, device_ids=list(range(gpu_count))) if gpu_count > 1 else model
     wrapped.train()
@@ -278,33 +360,38 @@ def main():
     if settings["replay_size"] != 30000:
         raise ValueError("Assignment requires 30,000 replay images")
     optimized = bool(settings.get('cache_images',False))
-    if optimized:
-        torch.set_num_threads(2)
-    cache_started=time.perf_counter()
-    training_data = loader(root, rows, classes, settings, True)
-    test_data = loader(root, [(i, i.split("/")[0]) for i in test_ids], classes, settings, False)
-    cache_seconds=time.perf_counter()-cache_started if optimized else 0
-    model.to(device='cuda',memory_format=torch.channels_last if optimized else torch.contiguous_format)
-    speedup = previous.get("speedup") if previous else None
-    if not previous:
-        # Both measurements start from identical pretrained weights and use the full split.
-        initial_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
-        seconds = {}
-        for count in (1, 2):
+    distributed=bool(settings.get('distributed',False))
+    if distributed:
+        accuracy,epoch_times,speedup,elapsed_minutes,cache_seconds=distributed_training(
+            model,root,rows,test_ids,classes,settings,config,epochs,lr,bundle,previous)
+    else:
+        if optimized:
+            torch.set_num_threads(2)
+        cache_started=time.perf_counter()
+        training_data = loader(root, rows, classes, settings, True)
+        test_data = loader(root, [(i, i.split("/")[0]) for i in test_ids], classes, settings, False)
+        cache_seconds=time.perf_counter()-cache_started if optimized else 0
+        model.to(device='cuda',memory_format=torch.channels_last if optimized else torch.contiguous_format)
+        speedup = previous.get("speedup") if previous else None
+        if not previous:
+            # Both measurements start from identical pretrained weights and use the full split.
+            initial_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
+            seconds = {}
+            for count in (1, 2):
+                model.load_state_dict(initial_state)
+                seed_everything(config["seed"])
+                seconds[count] = train_epochs(model, training_data, 1, count, lr, "benchmark",optimized=optimized)[0]
             model.load_state_dict(initial_state)
+            del initial_state
             seed_everything(config["seed"])
-            seconds[count] = train_epochs(model, training_data, 1, count, lr, "benchmark",optimized=optimized)[0]
-        model.load_state_dict(initial_state)
-        del initial_state
-        seed_everything(config["seed"])
-        speedup = {"one_gpu_epoch_seconds": seconds[1], "two_gpu_epoch_seconds": seconds[2],
-                   "ratio": seconds[1] / seconds[2]}
-        print("GPU epoch speedup:", json.dumps(speedup), flush=True)
-    started = time.perf_counter()
-    epoch_times = train_epochs(model, training_data, epochs, 2, lr, "retrain" if previous else "initial",optimized=optimized)
-    accuracy = evaluate(model, test_data,optimized=optimized)
-    # Include the cache preparation cost, excluding only the separate speedup benchmarks.
-    elapsed_minutes = (cache_seconds + time.perf_counter() - started) / 60
+            speedup = {"one_gpu_epoch_seconds": seconds[1], "two_gpu_epoch_seconds": seconds[2],
+                       "ratio": seconds[1] / seconds[2]}
+            print("GPU epoch speedup:", json.dumps(speedup), flush=True)
+        started = time.perf_counter()
+        epoch_times = train_epochs(model, training_data, epochs, 2, lr, "retrain" if previous else "initial",optimized=optimized)
+        accuracy = evaluate(model, test_data,optimized=optimized)
+        # Include the cache preparation cost, excluding only the separate speedup benchmarks.
+        elapsed_minutes = (cache_seconds + time.perf_counter() - started) / 60
     batch_name = Path(run["batch_file"]).stem if run["batch_file"] else "none"
     saved = {
         "architecture": "resnet50", "state_dict": {k: v.cpu() for k, v in model.state_dict().items()},
@@ -322,6 +409,7 @@ def main():
         "test_images": len(test_ids), "speedup": speedup, "epoch_seconds": epoch_times,
         "model_sha256": digest(output / "model.pt"),
         "cache_images": optimized, "cache_seconds":cache_seconds,
+        "parallel_backend":'ddp' if distributed else 'data_parallel',
     }
     (output / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
     print(json.dumps(metrics, indent=2), flush=True)

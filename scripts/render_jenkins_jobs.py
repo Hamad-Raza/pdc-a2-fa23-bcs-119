@@ -90,7 +90,7 @@ def build_verification_job():
 def build_profile_job():
     project = ET.fromstring(build_verification_job())
     project.find('description').text = 'Measures T4 x2 performance on personal training IDs; if estimates fit with margin, trains an isolated fresh initial candidate. Does not change the live app, Docker tags, production checkpoint or reported training time.'
-    project.find('builders/hudson.tasks.Shell/command').text = '#!/usr/bin/env bash\nset -eu\nexport PATH="/opt/pdc-a2/venv/bin:$PATH"\nexec flock /var/lib/jenkins/pdc-a2-kaggle.lock /opt/pdc-a2/venv/bin/python scripts/profile_training.py --train-candidate\n'
+    project.find('builders/hudson.tasks.Shell/command').text = '#!/usr/bin/env bash\nset -eu\nexport PATH="/opt/pdc-a2/venv/bin:$PATH"\nexec flock /var/lib/jenkins/pdc-a2-kaggle.lock /opt/pdc-a2/venv/bin/python scripts/profile_training.py --ddp --train-candidate\n'
     project.find('publishers/hudson.tasks.ArtifactArchiver/artifacts').text = '.runtime/performance-*/**'
     ET.indent(project, space='  ')
     return ET.tostring(project, encoding='utf-8', xml_declaration=True)

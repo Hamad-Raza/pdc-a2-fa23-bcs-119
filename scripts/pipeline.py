@@ -356,6 +356,9 @@ def run(initial=False):
         }
         if settings.get('cache_images',False):
             run_config['training']['cache_images']=True
+        if settings.get('distributed',False):
+            run_config['training']['distributed']=True
+            shutil.copy2(ROOT/'kaggle/ddp_worker.py',batch_folder/'ddp_worker.py')
         (batch_folder / "run.json").write_text(json.dumps(run_config, indent=2) + "\n")
         create_or_version(batch_folder, batch_ref, "Run " + run_id, settings, allow_create=initial)
         if initial:

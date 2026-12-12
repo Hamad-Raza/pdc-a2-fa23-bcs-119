@@ -136,6 +136,8 @@ The optional performance job runs `scripts/profile_training.py` on a separate tw
 
 With `--train-candidate`, a measured configuration is eligible for an isolated fresh initial run only when the same total batch fits on both one and two GPUs and its estimated full duration has margin inside the grading range. The fresh run uses its own private batch/checkpoint datasets, trains all 70,700 personal training IDs for 18 epochs and evaluates all 20,200 test IDs. Its actual timer includes preparing the RAM cache, excludes the separate GPU benchmarks, and is never adjusted after measurement. Results are validated and archived without automatic production replacement. The standard pipeline leaves caching disabled unless `cache_images` is enabled in deployment settings after validation.
 
+The `--ddp` experiment measures one GPU per process with `torchrun` and `DistributedDataParallel`. Decoded uint8 files are created in a temporary directory under `/kaggle/temp`, shared through memory maps, and removed on completion; they are never notebook outputs downloaded to Jenkins. The two ranks train disjoint sampler partitions and reduce evaluation counts across the exact 20,200 test IDs. Benchmark projections use measured throughput after startup warmup. A private tools dataset supplies the exact worker source. Enabling `distributed` in production settings includes that worker in every private batch version; the default serving API and checkpoint format remain the same.
+
 After real artifacts exist, local serving is available with `.venv/Scripts/python.exe -m uvicorn app.main:app --port 8000`. Docker building requires a running Docker engine; the EC2 server provides one.
 
 ## Grading and submission
@@ -155,3 +157,4 @@ After real artifacts exist, local serving is available with `.venv/Scripts/pytho
 - [Kaggle dataset creation/versioning/status CLI](https://github.com/Kaggle/kaggle-cli/blob/main/docs/datasets.md)
 - [Jenkins Linux installation](https://www.jenkins.io/doc/book/installing/linux/)
 - [Jenkins shell unstable exit code support](https://javadoc.jenkins-ci.org/hudson/tasks/Shell.html)
+- [PyTorch mixed precision and multiple GPU processes](https://docs.pytorch.org/docs/stable/notes/amp_examples.html)

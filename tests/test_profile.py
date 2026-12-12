@@ -1,5 +1,8 @@
 """Safety checks for deciding whether another expensive full GPU run is justified."""
 import unittest
+from pathlib import Path
+import subprocess
+import sys
 
 from scripts.profile_training import select_candidate_profile
 
@@ -14,6 +17,11 @@ def profile(single_ok=True,minutes=55):
 
 
 class ProfileSafetyTests(unittest.TestCase):
+    def test_standalone_entrypoint_does_not_shadow_standard_profiler(self):
+        folder=Path(__file__).resolve().parents[1]/'kaggle/profile'
+        subprocess.run([sys.executable,'-c','import sys; sys.path.insert(0,sys.argv[1]); import cProfile',str(folder)],
+                       check=True,capture_output=True,text=True)
+
     def test_candidate_requires_batch_to_fit_both_gpu_benchmarks(self):
         self.assertIsNone(select_candidate_profile(profile(single_ok=False)))
 
