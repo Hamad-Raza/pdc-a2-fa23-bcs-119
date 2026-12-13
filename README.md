@@ -6,7 +6,7 @@ Student: **SYED HAMAD RAZA TAQI**, **FA23-BCS-119**.
 
 ## Implementation status
 
-The project is installed on an Ubuntu 24.04 EC2 server at `3.27.168.35`. Jenkins, Docker, Java 21, and the Kaggle CLI are ready; two Freestyle jobs are prepared. Automated tests cover personal splitting, API inference, credentials, deployment decisions, and queue handling. The first build authenticates Kaggle and verifies Docker Hub read/write permission before requesting GPU training. Real GPU training, measured accuracy/speedup, Docker publishing, app deployment, webhook verification, and report screenshots remain pending. No accuracy or timing numbers are claimed before training.
+The project is installed on an Ubuntu 24.04 EC2 server at `3.27.168.35`. Jenkins, Docker, Java 21, and the Kaggle CLI are ready; two Freestyle jobs are prepared. Automated tests cover personal splitting, API inference, credentials, deployment decisions, and queue handling. The first build authenticates Kaggle and verifies Docker Hub read/write permission before requesting GPU training. Current measured state: the initial model (18 epochs, DistributedDataParallel on two T4 GPUs) took 47.59 minutes and reached 84.68% test accuracy, with a measured 1.86x one-GPU/two-GPU epoch speedup. A pushed practice batch automatically triggered Jenkins build #9, which retrained to 85.23% and printed "model deployed" (version `build-9`). An earlier initial attempt with `DataParallel` (229.38 minutes, 0.93x) was superseded before grading; its real evidence is kept under `report/evidence/attempts/original/`.
 
 GitHub owner: `Hamad-Raza`. Docker Hub owner: `hamadsyed848`. Kaggle owner: `syedhamadraza`. The non-secret deployment configuration points to `http://3.27.168.35:8000`.
 
@@ -74,7 +74,7 @@ python split.py config/FA23-BCS-119.json /path/to/food-101 .
 
 It verifies 70,700 train IDs and 20,200 test IDs. The remaining 10,100 images are not used independently. During retraining, only explicitly provided batch rows may introduce reserved images. The CSV label column is authoritative; test IDs are always rejected.
 
-Initial run: ImageNet-pretrained ResNet-50, 18 epochs, mixed precision and `DataParallel` on two T4 GPUs. Before the full initial run, benchmark one complete training epoch on each GPU configuration from the same initial weights and with the same total batch size. Benchmark updates are discarded. The measured initial training duration includes the full training and final test evaluation; benchmark durations are recorded separately.
+Initial run: ImageNet-pretrained ResNet-50, 18 epochs, mixed precision and `DistributedDataParallel` (one process per T4, `distributed` setting) on two T4 GPUs; retraining uses `DataParallel` on the same two GPUs unless `distributed` is enabled in `config/deployment.json`. Before the full initial run, benchmark one complete training epoch on each GPU configuration from the same initial weights and with the same total batch size. Benchmark updates are discarded. The measured initial training duration includes the full training and final test evaluation; benchmark durations are recorded separately.
 
 Later runs: load the last deployed checkpoint, train five epochs on the new batch plus a random sample of exactly 30,000 additional personal training images, then evaluate the unchanged full test split. The replay sample excludes batch IDs, preserving every supplied batch label and the required replay count.
 
